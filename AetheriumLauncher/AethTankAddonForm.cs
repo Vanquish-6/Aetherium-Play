@@ -6,7 +6,8 @@ namespace AcLegacyLauncher;
 
 internal sealed record AethTankAddonPresentation(
     bool Available, bool Installed, bool Enabled, bool GameRunning,
-    string? CurrentVersion, string? PreviousVersion, string Message, bool ManagedStateExists = false);
+    string? CurrentVersion, string? PreviousVersion, string Message, bool ManagedStateExists = false,
+    bool LootEditorAvailable = false);
 
 /// <summary>Player controls for the independently released, optional native add-on.</summary>
 internal sealed class AethTankAddonForm : Form
@@ -23,6 +24,7 @@ internal sealed class AethTankAddonForm : Form
     private readonly AddonButton rollbackButton = new();
     private readonly AddonButton uninstallButton = new() { Kind = AddonButtonKind.Danger };
     private readonly AddonButton closeButton = new();
+    private readonly AddonButton lootEditorButton = new();
     private readonly TextBox activity = new();
     private AethTankAddonPresentation state;
     private AethTankRelease? candidate;
@@ -223,6 +225,16 @@ internal sealed class AethTankAddonForm : Form
         closeButton.Margin = new Padding(0, 10, 0, 0);
         closeButton.Click += (_, _) => { if (busy) operation?.Cancel(); else Close(); };
         footer.Controls.Add(closeButton);
+        ConfigureButton(lootEditorButton, "Edit loot profiles");
+        lootEditorButton.Size = new Size(158, 36);
+        lootEditorButton.Dock = DockStyle.None;
+        lootEditorButton.Margin = new Padding(0, 10, 8, 0);
+        lootEditorButton.Click += async (_, _) => await RunAsync(async token =>
+        {
+            await Task.Run(() => manager!.OpenLootProfileEditor(), token);
+            Log("Loot profile editor opened with your live profiles.");
+        });
+        footer.Controls.Add(lootEditorButton);
         content.Controls.Add(footer, 0, 5);
         CancelButton = closeButton;
         checkButton.Click += async (_, _) => await CheckAsync();
@@ -255,7 +267,8 @@ internal sealed class AethTankAddonForm : Form
     {
         var status = manager.GetStatus();
         return new(status.ReleaseConfigured, status.Installed, status.Enabled, status.GameRunning,
-            status.CurrentVersion, status.PreviousVersion, status.Message, status.ManagedStateExists);
+            status.CurrentVersion, status.PreviousVersion, status.Message, status.ManagedStateExists,
+            status.LootEditorAvailable);
     }
 
     private static void ConfigureButton(AddonButton button, string text)
@@ -298,6 +311,8 @@ internal sealed class AethTankAddonForm : Form
         // Such a state cannot truthfully report an installed version.
         uninstallButton.Enabled = (state.Installed || state.ManagedStateExists) && !busy && !state.GameRunning;
         closeButton.Text = busy ? "Cancel" : "Close";
+        lootEditorButton.Visible = state.LootEditorAvailable;
+        lootEditorButton.Enabled = state.LootEditorAvailable && !busy;
     }
 
     private static string FormatSize(long bytes) => bytes >= 1048576

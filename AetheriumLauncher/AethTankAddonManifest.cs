@@ -81,6 +81,8 @@ internal static class AethTankManifest
             [AdminClientProfile] = AdminClientSha256,
         };
     internal static readonly string[] AllowedFiles = ["aeth-tank.dll", "README.txt", "LICENSE.txt"];
+    internal const string LootEditorFile = "loot-profile-editor.exe";
+    internal static readonly Version LootEditorMinimumLauncher = new(1, 0, 49);
     internal static readonly JsonSerializerOptions Json = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -153,18 +155,21 @@ internal static class AethTankManifest
             !IsHex(p.PackageSha256, 64) || p.DllSignerThumbprint is null ||
             p.DllSignerThumbprint.Length != 0 && !IsHex(p.DllSignerThumbprint, 40))
             throw new InvalidDataException("The Aeth-Tank package identity is invalid.");
-        if (p.Files is null || p.Files.Count != AllowedFiles.Length)
-            throw new InvalidDataException("The Aeth-Tank release must contain exactly the approved runtime files.");
+        if (p.Files is null || p.Files.Count < AllowedFiles.Length || p.Files.Count > AllowedFiles.Length + 1)
+            throw new InvalidDataException("The Aeth-Tank release has an unexpected file list.");
         var names = new HashSet<string>(StringComparer.Ordinal);
         long total = 0;
         foreach (var file in p.Files)
         {
-            if (file is null || !AllowedFiles.Contains(file.Path, StringComparer.Ordinal) ||
+            if (file is null || !(AllowedFiles.Contains(file.Path, StringComparer.Ordinal) ||
+                    file.Path == LootEditorFile && minimum >= LootEditorMinimumLauncher) ||
                 !names.Add(file.Path) || file.Size <= 0 || file.Size > MaximumPackageBytes ||
                 !IsHex(file.Sha256, 64))
                 throw new InvalidDataException("The Aeth-Tank release contains an unapproved file description.");
             total = checked(total + file.Size);
         }
+        if (!names.IsSupersetOf(AllowedFiles))
+            throw new InvalidDataException("A required Aeth-Tank runtime file is missing.");
         if (total > MaximumPackageBytes)
             throw new InvalidDataException("The unpacked Aeth-Tank release is too large.");
     }

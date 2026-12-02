@@ -17,7 +17,8 @@ internal sealed record AethTankAddonStatus(
     bool PromptDismissed,
     bool DontAskAgain,
     bool GameRunning,
-    string Message);
+    string Message,
+    bool LootEditorAvailable = false);
 
 internal sealed class AethTankAddonState
 {
@@ -115,7 +116,9 @@ internal sealed class AethTankAddonManager
                 state.CurrentVersion is not null
                     ? $"Aeth-Tank {state.CurrentVersion} is {(state.Enabled ? "enabled for the next launch" : "disabled")}."
                     : ReleaseConfigured ? "Aeth-Tank is optional. Choose Install to add it."
-                    : "Aeth-Tank release is not available yet.");
+                    : "Aeth-Tank release is not available yet.",
+                state.CurrentVersion is { } version &&
+                    File.Exists(Path.Combine(VersionDirectory(version), AethTankManifest.LootEditorFile)));
         }
         catch (Exception ex) when (IsExpectedFailure(ex))
         {
@@ -336,6 +339,36 @@ internal sealed class AethTankAddonManager
         return lease;
     }
 
+    internal void OpenLootProfileEditor(Action<ProcessStartInfo>? launch = null)
+    {
+        EnsureSafeRoot(create: false);
+        using var lease = OpenLease(shared: true);
+        var version = ReadState().CurrentVersion ??
+            throw new InvalidOperationException("Install Aeth-Tank before opening the loot profile editor.");
+        var path = Path.Combine(VersionDirectory(version), AethTankManifest.LootEditorFile);
+        if (!File.Exists(path))
+            throw new InvalidOperationException("This Aeth-Tank version does not include the loot profile editor.");
+        EnsureNoReparseComponents(path);
+        using var pinned = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        var release = VerifyInstalled(version);
+        if (!release.Payload.Files.Any(file => file.Path == AethTankManifest.LootEditorFile))
+            throw new InvalidDataException("The installed loot editor is not listed in the signed release.");
+        EnsureDataDirectory();
+        var start = new ProcessStartInfo(path)
+        {
+            UseShellExecute = false,
+            WorkingDirectory = VersionDirectory(version),
+        };
+        start.ArgumentList.Add("--managed");
+        start.Environment["AETH_TANK_DATA_DIR"] = DataDirectory;
+        if (launch is not null) launch(start);
+        else
+        {
+            using var editor = Process.Start(start) ??
+                throw new InvalidOperationException("The loot profile editor could not be started.");
+        }
+    }
+
     private AethTankRelease VerifyInstalled(string version)
     {
         var directory = VersionDirectory(version);
@@ -349,7 +382,7 @@ internal sealed class AethTankAddonManager
             throw new InvalidDataException("The installed Aeth-Tank directory does not match its signed version.");
         var actualNames = Directory.EnumerateFileSystemEntries(directory)
             .Select(Path.GetFileName).ToHashSet(StringComparer.Ordinal);
-        var requiredNames = AethTankManifest.AllowedFiles.Append(EnvelopeFileName)
+        var requiredNames = release.Payload.Files.Select(file => file.Path).Append(EnvelopeFileName)
             .ToHashSet(StringComparer.Ordinal);
         if (!actualNames.SetEquals(requiredNames))
             throw new InvalidDataException("The installed Aeth-Tank directory contains unapproved files.");

@@ -29,6 +29,7 @@ internal sealed class AddonTests
             NativeChecks();
             await XollvmPackageChecks();
             await LifecycleChecks();
+            await LootEditorChecks();
             await RejectionChecks();
             UnrealReleaseChecks();
             Console.WriteLine($"PASS: {checks} add-on signature, packaging, installation, lifecycle, launch-lease and Unreal release checks");
@@ -447,6 +448,47 @@ internal sealed class AddonTests
         Check(!strict.GetStatus().Installed, "unsigned xollvm DLL never activates");
     }
 
+    private async Task LootEditorChecks()
+    {
+        var editorName = AethTankManifest.LootEditorFile;
+        var content = Contents();
+        content[editorName] = "Offline editor fixture. Do not execute."u8.ToArray();
+        var archive = Archive(content);
+        var payload = Payload();
+        payload.PackageSha256 = Hash(archive);
+        payload.PackageSize = archive.Length;
+        payload.Files.Add(new() { Path = editorName, Size = content[editorName].Length, Sha256 = Hash(content[editorName]) });
+        var opts = Options("editor") with { LauncherVersion = new Version(1, 0, 49, 0) };
+        Reject(() => AethTankManifest.Verify(Envelope(payload), opts), "editor requires a compatible minimum launcher");
+        payload.MinLauncherVersion = "1.0.49";
+        Reject(() => Verify(payload), "older launcher cannot install editor package");
+        var envelope = Envelope(payload);
+        var transport = new FakeHttp();
+        transport.Responses[Feed] = (HttpStatusCode.OK, envelope);
+        transport.Responses[Package] = (HttpStatusCode.OK, archive);
+        bool gameRunning = false;
+        var manager = new AethTankAddonManager(opts, new HttpClient(transport), () => gameRunning,
+            (path, _) => AethTankBinaryVerifier.VerifyNativeImage(path));
+        await manager.InstallAsync(AethTankManifest.Verify(envelope, opts));
+        Check(manager.GetStatus().LootEditorAvailable, "bundled editor shown for the installed version");
+        gameRunning = true;
+        using var game = manager.AcquireForLaunch(AethTankManifest.PublicClientProfile);
+        Check(game.PluginPath is not null, "the editor can be opened during a verified Classic launch");
+        string? editorPath = null;
+        manager.OpenLootProfileEditor(start =>
+        {
+            editorPath = start.FileName;
+            Check(Path.GetFileName(start.FileName) == editorName && !start.UseShellExecute, "verified native editor launched directly");
+            Check(start.ArgumentList.SequenceEqual(new[] { "--managed" }), "launcher opts editor into managed storage");
+            Check(start.Environment["AETH_TANK_DATA_DIR"] == manager.DataDirectory, "editor gets the same live directory as the game");
+            Reject(() => File.WriteAllText(start.FileName, "replacement"), "editor pinned through process creation");
+        });
+        Check(editorPath is not null, "editor start requested");
+        File.WriteAllText(editorPath!, "modified editor");
+        Reject(() => manager.OpenLootProfileEditor(_ => throw new Exception("Unverified editor start")),
+            "tampered editor file rejected before launch");
+    }
+
     private async Task LifecycleChecks()
     {
         var transport = new FakeHttp();
@@ -467,6 +509,7 @@ internal sealed class AddonTests
         await manager.InstallAsync(release!);
         var status = manager.GetStatus();
         Check(status.Installed && status.Enabled && status.CurrentVersion == "0.1.0", "opt-in installation");
+        Check(!status.LootEditorAvailable, "legacy package opens normally without the editor button");
         Check(status.PreviousVersion is null, "first install has no rollback");
         Check(File.ReadAllText(profile) == "private user settings", "install preserves user data");
         Check(await manager.CheckForUpdateAsync() is null, "same release is not redownloaded");

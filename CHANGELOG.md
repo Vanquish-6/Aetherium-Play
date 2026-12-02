@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.49
+
+### Added
+
+- Open **Edit loot profiles** from the Aeth-Tank add-on window when the installed package includes the editor. The editor uses the same loot profiles as Classic, so file copies are unnecessary.
+
 ## 1.0.48 - 2026-11-20
 
 ### Fixed
