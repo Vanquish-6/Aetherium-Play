@@ -37,6 +37,7 @@ internal sealed class UnrealDiagnostics
         {
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             File.WriteAllText(path, FormatLine($"{operation} started with Aetherium Play {UpdateChecker.CurrentVersion}"));
+            if (!repair) File.Delete(GetWorldEntryLogPath(userDirectory, port));
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
         return new UnrealDiagnostics(path);
@@ -67,6 +68,9 @@ internal sealed class UnrealDiagnostics
 
     internal static string GetClientLogPath(string userDirectory, int port) =>
         Path.Combine(GetLogDirectory(userDirectory, port), "unreal-client.log");
+
+    internal static string GetWorldEntryLogPath(string userDirectory, int port) =>
+        Path.Combine(GetLogDirectory(userDirectory, port), "unreal-world-entry.log");
 
     private static string GetLauncherLogPath(string userDirectory, int port, bool repair) =>
         Path.Combine(GetLogDirectory(userDirectory, port), repair ? "launcher-repair.log" : "launcher-play.log");
@@ -100,6 +104,9 @@ internal sealed class UnrealDiagnostics
         var relevant = clientLog.Split('\n').Where(IsRuntimeEvent).TakeLast(20);
         AppendSection(report, "Recent Unreal update and startup events", string.Join('\n', relevant).Trim(),
             "Client runtime trace unavailable. The data and patch revisions above are read from the player's files.");
+        var worldEntryLog = ReadTail(GetWorldEntryLogPath(userDirectory, port));
+        AppendSection(report, "Unreal world entry", worldEntryLog,
+            "No spawn position or terrain trace was recorded for this Play attempt.");
         return RedactPaths(report.ToString());
     }
 

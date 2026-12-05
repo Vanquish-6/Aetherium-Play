@@ -145,6 +145,8 @@ if (args.Length == 0 || proveUnrealLaunch)
             "LogInit: Command Line: private-account test-secret",
             "LogACDMRuntime: Display: CLIDAT Update_Control start: portal iter 6020 records 10 bytes 4096",
         ]);
+        File.WriteAllText(UnrealDiagnostics.GetWorldEntryLogPath(userDirectory, 9100),
+            @"Terrain DAT record 0x1234FFFF could not be read in C:\Users\Private Player\AppData\Local\Aetherium\cell.dat");
         var report = UnrealDiagnostics.BuildReport(userDirectory, 9100);
         True(report.Contains("Selected Classic source", StringComparison.Ordinal) &&
              report.Contains("IntroUI record 0x06001924 present", StringComparison.Ordinal) &&
@@ -152,11 +154,18 @@ if (args.Length == 0 || proveUnrealLaunch)
             "the player can share the selected seed, startup record status, and patch trace");
         True(!report.Contains("Private Player", StringComparison.Ordinal) && !report.Contains("test-secret", StringComparison.Ordinal),
             "the report omits Windows usernames and raw process command lines");
+        True(report.Contains("Terrain DAT record 0x1234FFFF", StringComparison.Ordinal),
+            "the selected realm includes the shipping client's world-entry trace");
+        True(!UnrealDiagnostics.BuildReport(userDirectory, 9000).Contains("0x1234FFFF", StringComparison.Ordinal),
+            "Red world-entry records stay out of the White report");
 
         File.WriteAllBytes(portal, classicDat);
         var changedBaselineReport = UnrealDiagnostics.BuildReport(userDirectory, 9100);
         True(changedBaselineReport.Contains("client patch belongs to a different base DAT", StringComparison.Ordinal),
             "diagnostics show a mismatched patch even when the base already has the startup record");
+        UnrealDiagnostics.Begin(userDirectory, 9100, repair: false);
+        True(!File.Exists(UnrealDiagnostics.GetWorldEntryLogPath(userDirectory, 9100)),
+            "a new Play attempt clears stale world-entry events");
 
         Console.WriteLine("Unreal launch handoff: PASS (quoted profile paths, realm isolation, data recovery, and shareable diagnostics)");
         if (proveUnrealLaunch) return 0;
