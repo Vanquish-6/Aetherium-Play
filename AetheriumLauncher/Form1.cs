@@ -1342,10 +1342,13 @@ public partial class Form1 : Form
         if (layoutPreviewConfig is not null || preparingUnrealClient) return;
         try
         {
-            var preferred = clientChoice.SelectedIndex == 1 ? installPathTextBox.Text.Trim() : unrealInstallPath;
-            var installed = await PrepareUnrealClientAsync(preferred, reinstall: true);
+            var config = ReadFormConfig();
+            var installed = await PrepareUnrealClientAsync(config.UnrealInstallPath, reinstall: true);
             if (installed is null || IsDisposed) return;
             SaveControlsToConfig();
+            config.UnrealInstallPath = installed;
+            await Task.Run(() => UnrealClientLauncher.PrepareGameData(config, launchCancellation.Token), launchCancellation.Token);
+            if (IsDisposed) return;
             var play = clientChoice.SelectedIndex == 1 ? "Click Play." : "Select Unreal and click Play.";
             MessageBox.Show(this, $"The Unreal client is ready. {play}", LauncherName);
         }

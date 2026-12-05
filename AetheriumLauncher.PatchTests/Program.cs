@@ -26,44 +26,110 @@ if (args.Length == 2 && args[0] == "--render-launcher-layout")
     return 0;
 }
 
-if (args.Length == 1 && args[0] == "--prove-unreal-launch")
+var proveUnrealLaunch = args is ["--prove-unreal-launch"];
+if (args.Length == 0 || proveUnrealLaunch)
 {
-    var proofRoot=Path.Combine(Path.GetTempPath(),"aetherium-unreal-proof-"+Guid.NewGuid().ToString("N"));
-    var binaryRoot=Path.Combine(proofRoot,"ACDM","Binaries","Win64");
+    var proofRoot = Path.Combine(Path.GetTempPath(), "aetherium-unreal-proof-" + Guid.NewGuid().ToString("N"));
+    var binaryRoot = Path.Combine(proofRoot, "ACDM", "Binaries", "Win64");
     Directory.CreateDirectory(binaryRoot);
     try
     {
-        var executable=Path.Combine(binaryRoot,"ACDM.exe");
-        File.WriteAllBytes(executable,[0]); // Identity fixture; never executed.
-        Equal(proofRoot,UnrealClientLauncher.FindInstalledDirectory(proofRoot) ?? "","saved valid Unreal location wins discovery");
-        var config=new LaunchConfig { UnrealInstallPath=proofRoot,UseUnrealClient=true };
-        config.EnsureSlots(); config.SelectedSlotId="2";
-        config.Slots[1].Account="fixture-account"; config.Slots[1].Password="synthetic-password";
-        config.Slots[1].Port=9100;
-        var inheritedPassword=Environment.GetEnvironmentVariable("ACDM_PASSWORD");
-        var start=UnrealClientLauncher.BuildStartInfo(config,"127.0.0.1");
-        Equal(executable,start.FileName,"Unreal uses its inner executable");
-        True(start.ArgumentList.Contains("-ACDMOnline"),"Unreal requests a live session");
-        True(start.ArgumentList.Contains("-ACDMPort=9100"),"selected Red realm reaches Unreal");
-        True(!string.Join(" ",start.ArgumentList).Contains("synthetic-password"),"password is absent from command-line logs");
-        Equal("fixture-account",start.Environment["ACDM_ACCOUNT"] ?? "","selected account reaches only the child");
-        Equal("synthetic-password",start.Environment["ACDM_PASSWORD"] ?? "","selected password reaches only the child");
-        Equal(inheritedPassword ?? "",Environment.GetEnvironmentVariable("ACDM_PASSWORD") ?? "","parent environment is unchanged");
-        True(start.ArgumentList.Any(value=>value.Contains("Slot2")),"Unreal settings are isolated by account slot");
-        config.Slots[1].Port=9000;
-        True(UnrealClientLauncher.BuildStartInfo(config,"127.0.0.1").ArgumentList.Contains("-ACDMPort=9000"),"White realm reaches Unreal");
-        config.Slots[1].Port=1234;
-        var refused=false;
-        try { UnrealClientLauncher.BuildStartInfo(config,"127.0.0.1"); } catch(InvalidOperationException) { refused=true; }
-        True(refused,"unsupported realm is rejected before process creation");
-        Console.WriteLine("Unreal launch handoff: PASS (Classic/Unreal routing, White/Red ports, slot selection, argv redaction and environment isolation)");
-        return 0;
+        var executable = Path.Combine(binaryRoot, "ACDM.exe");
+        File.WriteAllBytes(executable, [0]); // Synthetic path fixture.
+        Equal(proofRoot, UnrealClientLauncher.FindInstalledDirectory(proofRoot) ?? "", "saved valid Unreal location wins discovery");
+        var config = new LaunchConfig { UnrealInstallPath = proofRoot, UseUnrealClient = true };
+        config.EnsureSlots();
+        config.SelectedSlotId = "2";
+        config.Slots[1].Account = "fixture-account";
+        config.Slots[1].Password = "synthetic-password";
+        config.Slots[1].Port = 9100;
+        var inheritedPassword = Environment.GetEnvironmentVariable("ACDM_PASSWORD");
+        var userDirectory = Path.Combine(proofRoot, "Windows Profile With Spaces", "Slot2");
+        var redData = Path.Combine(userDirectory, "Red", "Data");
+        var whiteData = Path.Combine(userDirectory, "White", "Data");
+        var start = UnrealClientLauncher.BuildStartInfo(config, "127.0.0.1", userDirectory);
+        Equal(executable, start.FileName, "Unreal uses its inner executable");
+        True(start.Arguments.StartsWith("-ACDMOnline -ACDMServer=127.0.0.1 -ACDMPort=9100 ", StringComparison.Ordinal),
+            "Red reaches the expected online endpoint");
+        True(start.Arguments.Contains($"-UserDir=\"{userDirectory}\"", StringComparison.Ordinal), "Unreal receives the full slot path");
+        True(start.Arguments.Contains($"-ACDMPortalDat=\"{Path.Combine(redData, "portal.dat")}\"", StringComparison.Ordinal) &&
+             start.Arguments.Contains($"-ACDMCellDat=\"{Path.Combine(redData, "cell.dat")}\"", StringComparison.Ordinal),
+            "Unreal receives both full DAT paths with quotes placed after each equals sign");
+        True(!start.Arguments.Contains("synthetic-password", StringComparison.Ordinal), "password is absent from command-line logs");
+        Equal("fixture-account", start.Environment["ACDM_ACCOUNT"] ?? "", "selected account reaches only the child");
+        Equal("synthetic-password", start.Environment["ACDM_PASSWORD"] ?? "", "selected password reaches only the child");
+        Equal(inheritedPassword ?? "", Environment.GetEnvironmentVariable("ACDM_PASSWORD") ?? "", "parent environment is unchanged");
+        config.Slots[1].Port = 9000;
+        var whiteStart = UnrealClientLauncher.BuildStartInfo(config, "127.0.0.1", userDirectory);
+        True(whiteStart.Arguments.Contains("-ACDMPort=9000", StringComparison.Ordinal) &&
+             whiteStart.Arguments.Contains($"-ACDMCellDat=\"{Path.Combine(whiteData, "cell.dat")}\"", StringComparison.Ordinal),
+            "White uses its own data folder");
+        config.Slots[1].Port = 1234;
+        var refused = false;
+        try { UnrealClientLauncher.BuildStartInfo(config, "127.0.0.1", userDirectory); }
+        catch (InvalidOperationException) { refused = true; }
+        True(refused, "unsupported realm is rejected before process creation");
+
+        var classicParent = Path.Combine(proofRoot, "Classic Install");
+        var classic = Path.Combine(classicParent, "Dark Majesty");
+        var packaged = Path.Combine(proofRoot, "ACDM", "Data");
+        Directory.CreateDirectory(classic);
+        Directory.CreateDirectory(packaged);
+        var classicDat = CreateFixtureDat(7);
+        foreach (var name in GameInstallLayout.RequiredDataFiles)
+        {
+            File.WriteAllBytes(Path.Combine(classic, name), classicDat);
+            File.WriteAllBytes(Path.Combine(packaged, name), CreateFixtureDat(9));
+        }
+        foreach (var name in GameInstallLayout.RequiredClientLibraries.Append(GameInstallLayout.ClientFileName))
+            File.WriteAllBytes(Path.Combine(classic, name), [0]);
+        var classicSources = UnrealGameData.FindClassicDirectories(classicParent).Take(2).ToArray();
+        True(classicSources.Contains(classic), "Unreal discovers the Classic install under its selected parent folder");
+
+        Directory.CreateDirectory(redData);
+        var portal = Path.Combine(redData, "portal.dat");
+        var cell = Path.Combine(redData, "cell.dat");
+        var oldPatch = Path.Combine(redData, "cell.clidat");
+        File.WriteAllBytes(portal, []);
+        File.WriteAllBytes(cell, classicDat[..1025]);
+        File.WriteAllText(oldPatch, "stale patch fixture");
+        UnrealGameData.EnsureReady(redData, classicSources, packaged, CancellationToken.None);
+        True(File.ReadAllBytes(portal).SequenceEqual(classicDat) && File.ReadAllBytes(cell).SequenceEqual(classicDat),
+            "empty and truncated DAT copies are rebuilt from the Classic installation");
+        True(!File.Exists(oldPatch) && Directory.EnumerateFiles(redData, "cell.clidat.backup-*").Count() == 1,
+            "the invalidated patch cache is archived for recovery");
+
+        var healthyPatch = Path.Combine(redData, "portal.clidat");
+        File.WriteAllBytes(portal, CreateFixtureDat(11));
+        File.WriteAllText(healthyPatch, "valid slot patch fixture");
+        File.Delete(cell);
+        UnrealGameData.EnsureReady(redData, classicSources, packaged, CancellationToken.None);
+        True(File.ReadAllBytes(portal).SequenceEqual(CreateFixtureDat(11)) && File.Exists(healthyPatch) && File.Exists(cell),
+            "repairing one file preserves the other usable file and its patch cache");
+        UnrealGameData.EnsureReady(whiteData, [Path.Combine(proofRoot, "Missing Classic")], packaged, CancellationToken.None);
+        True(File.ReadAllBytes(Path.Combine(whiteData, "cell.dat")).SequenceEqual(CreateFixtureDat(9)),
+            "Unreal uses packaged game data when the Classic install is unavailable");
+
+        Console.WriteLine("Unreal launch handoff: PASS (quoted profile paths, realm isolation, Classic data discovery, damaged data repair, and account isolation)");
+        if (proveUnrealLaunch) return 0;
     }
     finally
     {
         if (!Path.GetFullPath(proofRoot).StartsWith(Path.GetFullPath(Path.GetTempPath()),StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("Unexpected proof path");
         Directory.Delete(proofRoot,true);
     }
+}
+
+static byte[] CreateFixtureDat(byte marker)
+{
+    var bytes = new byte[2048];
+    const int headerOffset = 0x12c;
+    BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(headerOffset), 0x5442);
+    BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(headerOffset + 4), 1024);
+    BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(headerOffset + 8), (uint)bytes.Length);
+    BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(headerOffset + 28), 1024);
+    bytes[^1] = marker;
+    return bytes;
 }
 
 if (args.Length == 2 &&

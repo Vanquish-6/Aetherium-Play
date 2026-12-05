@@ -135,7 +135,7 @@ internal static class GameInstallLayout
         return null;
     }
 
-    private static IEnumerable<string> EnumerateCandidates()
+    internal static IEnumerable<string> EnumerateCandidates()
     {
         var configured = AetheriumInstallationConfiguration.TryReadGameInstallDirectory();
         if (configured is not null)

@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.51 - 2026-12-04
+
+### Fixed
+
+- Unreal opens game data and profile paths on Windows accounts with spaces in the folder name.
+- **Play** finds the Classic data installed by Aetherium Play and rebuilds missing, empty, or truncated game files for the selected Unreal slot and world.
+- **Repair Unreal** checks the game data before reporting success. When it replaces a damaged file, it archives the old patch cache so Unreal can rebuild it.
+
 ## 1.0.50 - 2026-12-04
 
 ### Added

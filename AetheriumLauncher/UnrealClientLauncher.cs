@@ -70,32 +70,53 @@ public static class UnrealClientLauncher
         _ = ResolveExecutable(config.UnrealInstallPath);
         if (string.IsNullOrWhiteSpace(config.TicketKey) || string.IsNullOrEmpty(config.VArg))
             throw new InvalidOperationException("Account name and password are required.");
-        if (config.Port is not 9000 and not 9100)
+        if (config.Port is not (AetheriumInstallationConfiguration.WhiteServerPort or AetheriumInstallationConfiguration.RedServerPort))
             throw new InvalidOperationException("Choose Aetherium White or Red.");
     }
 
-    internal static ProcessStartInfo BuildStartInfo(LaunchConfig config, string address)
+    internal static ProcessStartInfo BuildStartInfo(LaunchConfig config, string address, string userDirectory)
     {
         Validate(config);
         if (!IPAddress.TryParse(address, out var parsed) || parsed.AddressFamily != AddressFamily.InterNetwork)
             throw new InvalidOperationException("The selected realm has no IPv4 address.");
         var executable = ResolveExecutable(config.UnrealInstallPath);
+        var dataDirectory = UnrealGameData.GetDirectory(userDirectory, config.Port);
         var start = new ProcessStartInfo(executable)
         {
             WorkingDirectory = Path.GetDirectoryName(executable)!,
             UseShellExecute = false,
+            // Unreal parses the raw command line and expects quotes after the equals sign.
+            Arguments = $"-ACDMOnline -ACDMServer={parsed} -ACDMPort={config.Port} -UserDir=\"{userDirectory}\" " +
+                $"-ACDMPortalDat=\"{Path.Combine(dataDirectory, "portal.dat")}\" " +
+                $"-ACDMCellDat=\"{Path.Combine(dataDirectory, "cell.dat")}\"",
         };
-        start.ArgumentList.Add("-ACDMOnline");
-        start.ArgumentList.Add($"-ACDMServer={address}");
-        start.ArgumentList.Add($"-ACDMPort={config.Port}");
         // Set only the child's environment. Never place the password in argv,
         // launcher status strings, Unreal's command-line log, or a handoff file.
         start.Environment["ACDM_ACCOUNT"] = config.TicketKey;
         start.Environment["ACDM_PASSWORD"] = config.VArg;
-        var userRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "Aetherium", "Unreal", $"Slot{config.SelectedSlotId}");
-        start.ArgumentList.Add($"-UserDir={userRoot}");
         return start;
+    }
+
+    private static string GetUserDirectory(LaunchConfig config) => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Aetherium", "Unreal", $"Slot{config.SelectedSlotId}");
+
+    private static string GetProjectDirectory(string executable) =>
+        Path.GetFullPath(Path.Combine(Path.GetDirectoryName(executable)!, "..", ".."));
+
+    internal static void PrepareGameData(LaunchConfig config, CancellationToken cancellationToken)
+    {
+        config.SyncSelectedSlotToLaunchFields();
+        var executable = ResolveExecutable(config.UnrealInstallPath);
+        using var installLock = UnrealClientInstaller.LockManagedInstallForLaunch(executable);
+        PrepareGameData(config, GetProjectDirectory(executable), GetUserDirectory(config), cancellationToken);
+    }
+
+    private static void PrepareGameData(LaunchConfig config, string projectDirectory, string userDirectory,
+        CancellationToken cancellationToken)
+    {
+        var dataDirectory = UnrealGameData.GetDirectory(userDirectory, config.Port);
+        var classicDirectories = UnrealGameData.FindClassicDirectories(config.InstallPath);
+        UnrealGameData.EnsureReady(dataDirectory, classicDirectories, Path.Combine(projectDirectory, "Data"), cancellationToken);
     }
 
     public static ClientLaunchResult Start(LaunchConfig config, CancellationToken cancellationToken)
@@ -104,18 +125,11 @@ public static class UnrealClientLauncher
         cancellationToken.ThrowIfCancellationRequested();
         var address = Dns.GetHostAddresses(config.Host).FirstOrDefault(ip => ip.AddressFamily == AddressFamily.InterNetwork)
             ?? throw new InvalidOperationException("Unable to resolve the selected realm.");
-        var start = BuildStartInfo(config, address.ToString());
+        var userDirectory = GetUserDirectory(config);
+        var start = BuildStartInfo(config, address.ToString(), userDirectory);
         using var installLock = UnrealClientInstaller.LockManagedInstallForLaunch(start.FileName);
-        var projectDirectory = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(start.FileName)!, "..", ".."));
-        var userDirectory = start.ArgumentList.Single(value => value.StartsWith("-UserDir=", StringComparison.Ordinal))[9..];
-        var dataDirectory = Path.Combine(userDirectory, config.Port == 9100 ? "Red" : "White", "Data");
-        Directory.CreateDirectory(dataDirectory);
-        using (SharedDatLaunchGate.AcquireWhenAvailable(dataDirectory, cancellationToken))
-        {
-            SeedMissingDats(config, projectDirectory, dataDirectory, cancellationToken);
-        }
-        start.ArgumentList.Add($"-ACDMPortalDat={Path.Combine(dataDirectory, "portal.dat")}");
-        start.ArgumentList.Add($"-ACDMCellDat={Path.Combine(dataDirectory, "cell.dat")}");
+        var projectDirectory = GetProjectDirectory(start.FileName);
+        PrepareGameData(config, projectDirectory, userDirectory, cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
         Process process;
         using (UnrealReleaseVerifier.OpenVerifiedExecutable(projectDirectory, start.FileName))
@@ -133,70 +147,10 @@ public static class UnrealClientLauncher
         {
             InstallDirectory = config.UnrealInstallPath,
             WorkingDirectory = start.WorkingDirectory,
-            Arguments = string.Join(" ", start.ArgumentList),
+            Arguments = start.Arguments,
             Process = process,
             SlotId = config.SelectedSlotId,
-            LaunchDetail = $"Unreal client: {(config.Port == 9100 ? "Red" : "White")}",
+            LaunchDetail = $"Unreal client: {(config.Port == AetheriumInstallationConfiguration.RedServerPort ? "Red" : "White")}",
         };
-    }
-
-    private static readonly string[] DatFileNames = ["portal.dat", "cell.dat"];
-
-    /** Seeds a slot's base DAT pair once. Later server patches land as CLIDAT sidecars beside it. */
-    private static void SeedMissingDats(
-        LaunchConfig config, string projectDirectory, string dataDirectory, CancellationToken cancellationToken)
-    {
-        if (DatFileNames.All(file => File.Exists(Path.Combine(dataDirectory, file))))
-            return;
-
-        var classicInstall = config.InstallPath;
-        if (HasDatPair(classicInstall))
-        {
-            // A running classic client promotes patched DATs into this seed while holding the
-            // install's mutex. Copying without it can capture a half-written allocator.
-            using (SharedDatLaunchGate.AcquireWhenAvailable(classicInstall, cancellationToken))
-            {
-                ClientDatWorkspace.RecoverPendingSeedPromotion(classicInstall);
-                CopyMissingDats(classicInstall, dataDirectory, cancellationToken);
-            }
-            return;
-        }
-
-        var packagedData = Path.Combine(projectDirectory, "Data");
-        if (HasDatPair(packagedData))
-        {
-            CopyMissingDats(packagedData, dataDirectory, cancellationToken);
-            return;
-        }
-
-        throw new FileNotFoundException(
-            "The Unreal client needs portal.dat and cell.dat from your Dark Majesty game folder. " +
-            "Set the Dark Majesty folder in the launcher, start Classic once so it finishes patching, then try again.");
-    }
-
-    private static bool HasDatPair(string? directory) =>
-        !string.IsNullOrWhiteSpace(directory) &&
-        DatFileNames.All(file =>
-        {
-            var path = Path.Combine(directory, file);
-            return File.Exists(path) && new FileInfo(path).Length > 0;
-        });
-
-    private static void CopyMissingDats(string sourceDirectory, string dataDirectory, CancellationToken cancellationToken)
-    {
-        foreach (var file in DatFileNames)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            var target = Path.Combine(dataDirectory, file);
-            if (File.Exists(target)) continue;
-            var pending = target + ".seed-" + Guid.NewGuid().ToString("N");
-            try
-            {
-                File.Copy(Path.Combine(sourceDirectory, file), pending);
-                cancellationToken.ThrowIfCancellationRequested();
-                File.Move(pending, target);
-            }
-            finally { if (File.Exists(pending)) File.Delete(pending); }
-        }
     }
 }
