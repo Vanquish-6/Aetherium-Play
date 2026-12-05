@@ -81,6 +81,8 @@ public partial class Form1 : Form
     private string classicInstallPath = LaunchConfig.DefaultInstallPath;
     private string unrealInstallPath = @"C:\ACDM-Unreal\Windows";
     private bool loadingClientChoice;
+    private bool preparingUnrealClient;
+    private ArcaneButton? repairUnrealButton;
     private readonly TextBox usernameTextBox = new();
     private readonly TextBox hostTextBox = new();
     private readonly ServerChoiceBar serverChoice = new();
@@ -492,6 +494,8 @@ public partial class Form1 : Form
         toolRow.Controls.Add(CreateToolButton("Folder", (_, _) => OpenInstallFolder()));
         toolRow.Controls.Add(CreateToolButton("ACD3D", (_, _) => LaunchCompanionTool("ACD3DSetup.exe")));
         toolRow.Controls.Add(CreateToolButton("ACSET", (_, _) => LaunchCompanionTool("ACSET.EXE", "Acset.exe")));
+        repairUnrealButton = CreateToolButton("Repair Unreal", RepairUnrealClient_Click);
+        toolRow.Controls.Add(repairUnrealButton);
         layout.Controls.Add(toolRow);
 
         return overlay;
@@ -729,25 +733,7 @@ public partial class Form1 : Form
             using var dialog = new AethTankAddonForm();
             dialog.ShowDialog(this);
         });
-        menu.Items.Add("Download Unreal client...", null, async (_, _) =>
-        {
-            try
-            {
-                await UnrealClientInstaller.EnsureReadyAsync(this, CancellationToken.None);
-                var installed = UnrealClientLauncher.FindInstalledDirectory(null);
-                if (installed is not null)
-                {
-                    unrealInstallPath = installed;
-                    if (clientChoice.SelectedIndex == 1)
-                        installPathTextBox.Text = unrealInstallPath;
-                }
-                MessageBox.Show(this, "The Unreal client is ready.", LauncherName);
-            }
-            catch (Exception ex)
-            {
-                MessageBox.Show(this, ex.Message, LauncherName);
-            }
-        });
+        menu.Items.Add("Install or Repair Unreal...", null, RepairUnrealClient_Click);
         menu.Items.Add(new ToolStripSeparator());
         var skinMenu = new ToolStripMenuItem("Launcher Skin");
         defaultSkinMenuItem = new ToolStripMenuItem("Default", null, (_, _) => ApplySkin(DefaultSkinName, save: true));
@@ -1022,7 +1008,7 @@ public partial class Form1 : Form
 
         foreach (var button in toolButtons)
         {
-            button.Width = ScaleInt(90, scale);
+            button.Width = ScaleInt(button == repairUnrealButton ? 130 : 90, scale);
             button.Height = ScaleInt(28, scale);
             button.Margin = ScalePadding(new Padding(0, 0, 8, 0), scale);
             button.Font = CreateScaledFont("Georgia", 9.5f, FontStyle.Bold, scale);
@@ -1351,10 +1337,51 @@ public partial class Form1 : Form
         e.SuppressKeyPress = true;
     }
 
+    private async void RepairUnrealClient_Click(object? sender, EventArgs e)
+    {
+        if (layoutPreviewConfig is not null || preparingUnrealClient) return;
+        try
+        {
+            var preferred = clientChoice.SelectedIndex == 1 ? installPathTextBox.Text.Trim() : unrealInstallPath;
+            var installed = await PrepareUnrealClientAsync(preferred, reinstall: true);
+            if (installed is null || IsDisposed) return;
+            SaveControlsToConfig();
+            var play = clientChoice.SelectedIndex == 1 ? "Click Play." : "Select Unreal and click Play.";
+            MessageBox.Show(this, $"The Unreal client is ready. {play}", LauncherName);
+        }
+        catch (OperationCanceledException) when (launchCancellation.IsCancellationRequested) { }
+        catch (Exception error)
+        {
+            if (!IsDisposed)
+                MessageBox.Show(this, error.Message, "Aetherium Play · Unreal repair", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    private async Task<string?> PrepareUnrealClientAsync(string preferred, bool reinstall)
+    {
+        if (preparingUnrealClient) return null;
+        preparingUnrealClient = true;
+        if (repairUnrealButton is not null) repairUnrealButton.Enabled = false;
+        try
+        {
+            var installed = await UnrealClientInstaller.EnsureReadyAsync(this, preferred, launchCancellation.Token, reinstall);
+            if (installed is null || IsDisposed) return null;
+            unrealInstallPath = installed;
+            if (clientChoice.SelectedIndex == 1) installPathTextBox.Text = installed;
+            return installed;
+        }
+        finally
+        {
+            preparingUnrealClient = false;
+            if (repairUnrealButton is { IsDisposed: false }) repairUnrealButton.Enabled = true;
+        }
+    }
+
     private async void LaunchButton_Click(object? sender, EventArgs e)
     {
-        if (layoutPreviewConfig is not null) return;
+        if (layoutPreviewConfig is not null || (clientChoice.SelectedIndex == 1 && preparingUnrealClient)) return;
         var requestedSlotId = selectedSlotId;
+        var slotQueued = false;
         try
         {
             if (string.IsNullOrWhiteSpace(usernameTextBox.Text))
@@ -1378,6 +1405,7 @@ public partial class Form1 : Form
                 {
                     return;
                 }
+                slotQueued = true;
             }
             RefreshSlotChips();
 
@@ -1390,14 +1418,9 @@ public partial class Form1 : Form
 
             if (config.UseUnrealClient)
             {
-                await UnrealClientInstaller.EnsureReadyAsync(this, launchCancellation.Token);
-                var installed = UnrealClientLauncher.FindInstalledDirectory(unrealInstallPath);
-                if (installed is not null)
-                {
-                    unrealInstallPath = installed;
-                    installPathTextBox.Text = unrealInstallPath;
-                    config.UnrealInstallPath = unrealInstallPath;
-                }
+                var installed = await PrepareUnrealClientAsync(config.UnrealInstallPath, reinstall: false);
+                if (installed is null) return;
+                config.UnrealInstallPath = installed;
                 UnrealClientLauncher.Validate(config);
             }
             else ClientLauncher.ValidateForLaunch(config);
@@ -1425,9 +1448,12 @@ public partial class Form1 : Form
         }
         finally
         {
-            lock (runtimeGuardLock)
+            if (slotQueued)
             {
-                pendingSlots.Remove(requestedSlotId);
+                lock (runtimeGuardLock)
+                {
+                    pendingSlots.Remove(requestedSlotId);
+                }
             }
 
             if (!IsDisposed)
@@ -1656,7 +1682,7 @@ public partial class Form1 : Form
             optionRow.Enabled = !unreal;
         }
         foreach (var button in toolButtons)
-            button.Visible=!unreal || button.Text=="Folder";
+            button.Visible = button == repairUnrealButton ? unreal : !unreal || button.Text == "Folder";
         configOverlay?.PerformLayout();
     }
 
@@ -2356,6 +2382,8 @@ public partial class Form1 : Form
         LayoutOverlayControls();
         foreach (var row in fieldRows) row.PerformLayout();
         toolRow?.PerformLayout();
+        if (repairUnrealButton is null || repairUnrealButton.Visible != (originalClient == 1))
+            throw new InvalidOperationException("Repair Unreal must be visible in Unreal mode.");
         using var image = new Bitmap(Width,Height);
         DrawToBitmap(image,new Rectangle(Point.Empty,Size));
         image.Save(path,ImageFormat.Png);

@@ -7,25 +7,37 @@ namespace AcLegacyLauncher;
 /** Unreal is a separate client: no native image patches, DirectDraw or DLL injection. */
 public static class UnrealClientLauncher
 {
-    public static string? FindInstalledDirectory(string? preferred)
+    private static readonly string[] ExecutableNames = ["ACDM-Win64-Shipping.exe", "ACDM.exe"];
+
+    public static string? FindInstalledDirectory(string? preferred) => FindInstalledDirectories(preferred).FirstOrDefault();
+
+    internal static IEnumerable<string> FindInstalledDirectories(string? preferred)
     {
         var candidates = new List<string?> { preferred };
         var marker = Path.Combine(AppContext.BaseDirectory, "unreal.install.path");
         try { if (File.Exists(marker)) candidates.Add(File.ReadAllText(marker).Trim()); }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
-        candidates.Add(Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "AetheriumPlay", "Unreal", "Windows"));
+        candidates.Add(UnrealClientInstaller.DefaultInstallDirectory);
         candidates.Add(@"C:\ACDM-Unreal\Windows");
         candidates.Add(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory,"..","Windows")));
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var candidate in candidates)
         {
             if (string.IsNullOrWhiteSpace(candidate)) continue;
-            try { _ = ResolveExecutable(candidate); return Path.GetFullPath(candidate); }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException) { }
+            string directory;
+            try
+            {
+                directory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(candidate));
+                if (!seen.Add(directory)) continue;
+                _ = ResolveExecutable(directory);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
+            {
+                continue;
+            }
+            yield return directory;
         }
-        return null;
     }
 
     public static string ResolveExecutable(string directory)
@@ -33,12 +45,23 @@ public static class UnrealClientLauncher
         var root = Path.GetFullPath(directory);
         // Shipping builds name the game ACDM-Win64-Shipping.exe; Development builds use ACDM.exe.
         foreach (var folder in new[] { @"ACDM\Binaries\Win64", @"Windows\ACDM\Binaries\Win64", @"Binaries\Win64" })
-        foreach (var name in new[] { "ACDM-Win64-Shipping.exe", "ACDM.exe" })
+        foreach (var name in ExecutableNames)
         {
             var candidate = Path.Combine(root, folder, name);
             if (File.Exists(candidate)) return candidate;
         }
         throw new FileNotFoundException("Choose the installed Unreal client folder (containing ACDM.exe).");
+    }
+
+    internal static void RequireClosedForInstall()
+    {
+        foreach (var executable in ExecutableNames)
+        {
+            var processes = Process.GetProcessesByName(Path.GetFileNameWithoutExtension(executable));
+            foreach (var process in processes) process.Dispose();
+            if (processes.Length != 0)
+                throw new InvalidOperationException("Close Unreal, then try the install again.");
+        }
     }
 
     public static void Validate(LaunchConfig config)
@@ -82,6 +105,7 @@ public static class UnrealClientLauncher
         var address = Dns.GetHostAddresses(config.Host).FirstOrDefault(ip => ip.AddressFamily == AddressFamily.InterNetwork)
             ?? throw new InvalidOperationException("Unable to resolve the selected realm.");
         var start = BuildStartInfo(config, address.ToString());
+        using var installLock = UnrealClientInstaller.LockManagedInstallForLaunch(start.FileName);
         var projectDirectory = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(start.FileName)!, "..", ".."));
         var userDirectory = start.ArgumentList.Single(value => value.StartsWith("-UserDir=", StringComparison.Ordinal))[9..];
         var dataDirectory = Path.Combine(userDirectory, config.Port == 9100 ? "Red" : "White", "Data");

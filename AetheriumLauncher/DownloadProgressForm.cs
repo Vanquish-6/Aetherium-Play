@@ -6,6 +6,7 @@ internal sealed class DownloadProgressForm : Form
 {
     private readonly string operationName;
     private readonly Func<IProgress<double>, CancellationToken, Task> operation;
+    private readonly Func<Exception, string?> describeFailure;
     private readonly ProgressBar progressBar = new();
     private readonly Label statusLabel = new();
     private readonly Button cancelButton = new();
@@ -17,10 +18,12 @@ internal sealed class DownloadProgressForm : Form
 
     public DownloadProgressForm(
         string operationName,
-        Func<IProgress<double>, CancellationToken, Task> operation)
+        Func<IProgress<double>, CancellationToken, Task> operation,
+        Func<Exception, string?>? describeFailure = null)
     {
         this.operationName = operationName;
         this.operation = operation;
+        this.describeFailure = describeFailure ?? FormatSetupFailure;
 
         Text = "Aetherium Play Setup";
         ClientSize = new Size(520, 168);
@@ -88,7 +91,7 @@ internal sealed class DownloadProgressForm : Form
             allowClose = true;
             Close();
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {
             ExitCode = 2;
             allowClose = true;
@@ -97,16 +100,18 @@ internal sealed class DownloadProgressForm : Form
         catch (Exception ex)
         {
             Failure = ex;
-            MessageBox.Show(
-                this,
-                FormatSetupFailure(ex),
-                "Aetherium Play Setup",
-                MessageBoxButtons.OK,
-                MessageBoxIcon.Error);
+            if (describeFailure(ex) is { } message)
+                MessageBox.Show(this, message, "Aetherium Play Setup", MessageBoxButtons.OK, MessageBoxIcon.Error);
             ExitCode = 1;
             allowClose = true;
             Close();
         }
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) cancellation.Dispose();
+        base.Dispose(disposing);
     }
 
     internal static string FormatSetupFailure(Exception exception)

@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.0.50 - 2026-12-04
+
+### Added
+
+- Choose **Repair Unreal** beside **Folder** in Unreal mode or select **Tools → Install or Repair Unreal**. The launcher can reinstall the current signed client and open it using your existing account slots and Unreal settings.
+
+### Fixed
+
+- Unreal downloads retry temporary failures and resume where the download server supports it. The launcher checks available disk space and verifies the replacement before switching to it.
+- Play opens the verified Unreal folder selected by setup or repair.
+
 ## 1.0.49
 
 ### Added

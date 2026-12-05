@@ -32,12 +32,17 @@ internal static class UnrealReleaseVerifier
     internal static FileStream OpenVerifiedExecutable(string projectDirectory, string executable) =>
         OpenVerifiedExecutable(projectDirectory, executable, PublicKeys);
 
+    internal static FileStream OpenVerifiedExecutable(
+        string projectDirectory, string executable, IReadOnlyDictionary<string, string> publicKeys) =>
+        OpenVerifiedExecutable(projectDirectory, executable, publicKeys, out _);
+
     /// <summary>
     /// Returns the executable opened with writes and deletes denied. Keep it open until the
     /// process has started so the verified bytes are the bytes Windows maps.
     /// </summary>
     internal static FileStream OpenVerifiedExecutable(
-        string projectDirectory, string executable, IReadOnlyDictionary<string, string> publicKeys)
+        string projectDirectory, string executable, IReadOnlyDictionary<string, string> publicKeys,
+        out string releaseVersion)
     {
         var root = Path.GetFullPath(projectDirectory);
         var relative = NormalizePath(Path.GetRelativePath(root, Path.GetFullPath(executable)));
@@ -52,6 +57,7 @@ internal static class UnrealReleaseVerifier
             throw new InvalidDataException("The Unreal client release file has an invalid size.");
 
         var release = Verify(File.ReadAllBytes(manifest.FullName), publicKeys);
+        releaseVersion = release.Version;
         var expected = release.Files.SingleOrDefault(file =>
                 string.Equals(NormalizePath(file.Path), relative, StringComparison.OrdinalIgnoreCase))
             ?? throw new InvalidDataException(

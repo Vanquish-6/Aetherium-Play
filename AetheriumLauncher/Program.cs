@@ -191,10 +191,11 @@ static class Program
 
     private static int RunProgressOperation(
         string operationName,
-        Func<IProgress<double>, CancellationToken, Task> operation)
+        Func<IProgress<double>, CancellationToken, Task> operation,
+        Func<Exception, string?>? describeFailure = null)
     {
         ApplicationConfiguration.Initialize();
-        using var form = new DownloadProgressForm(operationName, operation);
+        using var form = new DownloadProgressForm(operationName, operation, describeFailure);
         Application.Run(form);
         var failureDetail = form.Failure is null
             ? string.Empty
@@ -246,13 +247,14 @@ static class Program
     /// </summary>
     private static int InstallUnrealFromSetup()
     {
+        UnrealDownloadCatalog catalog;
         try
         {
-            _ = UnrealClientInstaller.FetchCatalogAsync(CancellationToken.None).GetAwaiter().GetResult();
+            catalog = UnrealClientInstaller.FetchCatalogAsync(CancellationToken.None).GetAwaiter().GetResult();
         }
-        catch (UnrealDownloadUnavailableException)
+        catch (UnrealDownloadUnavailableException ex)
         {
-            WriteAetheriumPlayLog("UNREAL: download catalog is not published yet. It can be added later from the launcher.");
+            WriteAetheriumPlayLog($"UNREAL: {ex.Message} It can be added later from the launcher.");
             return 0;
         }
         catch (Exception ex)
@@ -262,8 +264,9 @@ static class Program
         }
 
         return RunProgressOperation(
-            "Downloading the Unreal client",
-            UnrealClientInstaller.InstallFromCatalogAsync);
+            "Installing the Unreal client",
+            (progress, token) => UnrealClientInstaller.InstallFromSetupAsync(catalog, progress, token),
+            ex => ex.Message);
     }
 
     private static int RunGameInstallerCommand(Func<Task> operation)

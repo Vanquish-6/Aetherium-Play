@@ -3,6 +3,7 @@ using System.Buffers.Binary;
 using System.Diagnostics;
 using System.IO.Compression;
 using System.Net;
+using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -32,7 +33,8 @@ internal sealed class AddonTests
             await LootEditorChecks();
             await RejectionChecks();
             UnrealReleaseChecks();
-            Console.WriteLine($"PASS: {checks} add-on signature, packaging, installation, lifecycle, launch-lease and Unreal release checks");
+            await UnrealInstallerChecks();
+            Console.WriteLine($"PASS: {checks} add-on and Unreal verification, installation, and recovery checks");
         }
         finally
         {
@@ -110,6 +112,128 @@ internal sealed class AddonTests
 
         File.Delete(Path.Combine(install, UnrealReleaseVerifier.ManifestFileName));
         Reject(() => Open().Dispose(), "unsigned Unreal install is refused");
+    }
+
+    private async Task UnrealInstallerChecks()
+    {
+        const string version = "repair-test";
+        const string executable = "ACDM/Binaries/Win64/ACDM.exe";
+        const string contentFile = "ACDM/Content/Paks/client.pak";
+        var bytes = "MZ synthetic Unreal client"u8.ToArray();
+        var release = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            schemaVersion = 1,
+            product = "acdm-unreal",
+            version,
+            files = new[] { new { path = "Binaries/Win64/ACDM.exe", size = bytes.Length, sha256 = Hash(bytes) } },
+        });
+        byte[] Sign(byte[] payload) => JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            schemaVersion = 1,
+            keyId = "repair-fixture",
+            payloadBase64 = Convert.ToBase64String(payload),
+            signatureBase64 = Convert.ToBase64String(key.SignData(payload, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1)),
+        });
+        var trusted = new Dictionary<string, string> { ["repair-fixture"] = key.ToXmlString(false) };
+        var files = new Dictionary<string, byte[]>
+        {
+            [executable] = bytes,
+            ["ACDM/" + UnrealReleaseVerifier.ManifestFileName] = Sign(release),
+            [contentFile] = "fixed Unreal content"u8.ToArray(),
+        };
+        var archive = Archive(files);
+        UnrealDownloadCatalog ReadCatalog(string packageUrl) => UnrealClientInstaller.VerifyCatalog(Sign(
+            JsonSerializer.SerializeToUtf8Bytes(new UnrealDownloadPayload
+            {
+                SchemaVersion = 1,
+                Product = "acdm-unreal-download",
+                Version = version,
+                PackageUrl = packageUrl,
+                PackageSize = archive.Length,
+                PackageSha256 = Hash(archive),
+            })), trusted);
+        var catalog = ReadCatalog("https://downloads.aetherium.ac/unreal/ACDM-Windows.zip");
+        Check(catalog.Version == version, "catalog permits the publisher's dedicated Unreal download host");
+        Check(ReadCatalog("https://aetherium.ac/downloads/unreal/ACDM-Windows.zip").Version == version,
+            "catalog permits legacy published download addresses");
+        Reject(() => ReadCatalog(Package), "signed catalog still rejects a foreign download host");
+        var install = Path.Combine(root, "unreal-repair", "Windows");
+        var installedContent = Path.Combine(install, contentFile);
+        var part = Path.Combine(Path.GetDirectoryName(install)!, "Downloads", catalog.PackageSha256.ToUpperInvariant() + ".zip.part");
+        foreach (var (relative, value) in files)
+        {
+            var target = Path.Combine(install + ".previous", relative);
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            File.WriteAllBytes(target, value);
+        }
+        File.WriteAllText(Path.Combine(install + ".previous", contentFile), "broken Unreal content");
+
+        using var cancellation = new CancellationTokenSource();
+        var split = archive.Length / 2;
+        using var interrupted = new HttpClient(new UnrealTransport(request =>
+        {
+            Check(request.Headers.Range is null, "initial Unreal transfer starts at zero");
+            var response = Reply(HttpStatusCode.OK, archive[..split]);
+            response.Content.Headers.ContentLength = archive.Length;
+            return response;
+        }));
+        await ThrowsAsync<OperationCanceledException>(() => UnrealClientInstaller.InstallAsync(catalog, install, interrupted,
+            trusted, new InlineProgress(value => { if (value > 0) cancellation.Cancel(); }), cancellation.Token),
+            "cancel interrupted Unreal install");
+        Check(File.ReadAllText(installedContent) == "broken Unreal content" && !Directory.Exists(install + ".previous"),
+            "interrupted promotion restores the previous install before another download");
+        Check(new FileInfo(part).Length == split && !Directory.Exists(install + ".incoming"),
+            "cancel preserves the partial package and leaves the installed client usable");
+
+        var progress = new InlineProgress(_ => { });
+        using var resumed = new HttpClient(new UnrealTransport(request =>
+        {
+            Check(request.Headers.Range?.Ranges.Single().From == split, "Unreal resumes at the stored byte count");
+            var response = Reply(HttpStatusCode.PartialContent, archive[split..]);
+            response.Content.Headers.ContentRange = new ContentRangeHeaderValue(split, archive.Length - 1, archive.Length);
+            return response;
+        }));
+        await UnrealClientInstaller.InstallAsync(catalog, install, resumed, trusted, progress, CancellationToken.None);
+        Check(File.ReadAllText(installedContent) == "fixed Unreal content" && !File.Exists(part),
+            "the same signed version replaces broken content after a resumed download");
+
+        var corrupted = archive.ToArray();
+        corrupted[0] ^= 0xff;
+        using var badDownload = new HttpClient(new UnrealTransport(_ => Reply(HttpStatusCode.OK, corrupted)));
+        await ThrowsAsync<InvalidDataException>(() => UnrealClientInstaller.InstallAsync(catalog, install, badDownload,
+            trusted, progress, CancellationToken.None), "Unreal rejects a package with the wrong signed hash");
+        Check(File.ReadAllText(installedContent) == "fixed Unreal content" && !File.Exists(part),
+            "failed verification preserves the previous install and discards the bad package");
+
+        File.WriteAllBytes(part, archive[..split]);
+        var attempts = 0;
+        using var fullResponse = new HttpClient(new UnrealTransport(request =>
+        {
+            Check(request.Headers.Range is not null, "resume asks for a range before accepting a full response");
+            if (++attempts == 1) return Reply(HttpStatusCode.ServiceUnavailable, []);
+            return Reply(HttpStatusCode.OK, archive);
+        }));
+        await UnrealClientInstaller.InstallAsync(catalog, install, fullResponse, trusted, progress, CancellationToken.None);
+        Check(attempts == 2, "the Unreal download retries a temporary server error");
+        Check(File.ReadAllText(installedContent) == "fixed Unreal content" && !File.Exists(part),
+            "a server that ignores ranges can still provide a verified full install");
+
+        static HttpResponseMessage Reply(HttpStatusCode status, byte[] body) =>
+            new(status) { Content = new ByteArrayContent(body) };
+    }
+
+    private sealed class UnrealTransport(Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return Task.FromResult(respond(request));
+        }
+    }
+
+    private sealed class InlineProgress(Action<double> report) : IProgress<double>
+    {
+        public void Report(double value) => report(value);
     }
 
     private void Check(bool condition, string message)
