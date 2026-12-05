@@ -18,6 +18,7 @@ internal static class CommunityGameInstallerBootstrap
     private const string SelectedFolderId = "mlk0DQqR";
 
     public const string ArchiveFileName = "2004-09-01 (278717kb).7z";
+    private const string InstallerFileName = "ac1install.exe";
     public const long ExpectedArchiveSize = 242_270_845;
     public const string ExpectedArchiveSha256 =
         "50A6B74A706989B1E8B06936419BB87D05A1E4D9D1D6417C10CA1FA0F60E89EF";
@@ -33,7 +34,7 @@ internal static class CommunityGameInstallerBootstrap
         try
         {
             await mega.LoginAnonymousAsync();
-            var node = await FindArchiveNodeAsync(mega, cancellationToken);
+            var node = await FindSourceNodeAsync(mega, allowInstaller: true, cancellationToken);
             return $"{node.Name} ({node.Size:N0} bytes, node {node.Id})";
         }
         finally
@@ -47,54 +48,56 @@ internal static class CommunityGameInstallerBootstrap
         IProgress<double>? progress = null,
         CancellationToken cancellationToken = default)
     {
-        if (string.IsNullOrWhiteSpace(destinationPath))
-        {
-            throw new ArgumentException("An archive destination path is required.");
-        }
+        await DownloadSourceAsync(destinationPath, null, progress, cancellationToken);
+    }
 
-        var fullDestinationPath = Path.GetFullPath(destinationPath);
-        var destinationDirectory = Path.GetDirectoryName(fullDestinationPath)
-            ?? throw new InvalidOperationException("The archive destination has no parent directory.");
-        Directory.CreateDirectory(destinationDirectory);
-
-        if (File.Exists(fullDestinationPath))
+    private static async Task<bool> DownloadSourceAsync(string archivePath, string? installerPath,
+        IProgress<double>? progress, CancellationToken cancellationToken)
+    {
+        var fullArchivePath = Path.GetFullPath(archivePath);
+        if (installerPath is not null && File.Exists(installerPath))
         {
             try
             {
-                await VerifyArchiveAsync(fullDestinationPath, cancellationToken);
+                await VerifyInstallerAsync(installerPath, cancellationToken);
                 progress?.Report(100);
-                return;
+                return false;
             }
-            catch (Exception ex) when (ex is IOException or InvalidDataException)
+            catch (Exception error) when (error is IOException or InvalidDataException) { }
+        }
+        if (File.Exists(fullArchivePath))
+        {
+            try
             {
-                TryDelete(fullDestinationPath);
-                if (File.Exists(fullDestinationPath))
-                {
-                    throw new IOException(
-                        "The cached Dark Majesty archive is invalid and could not be replaced.",
-                        ex);
-                }
+                await VerifyArchiveAsync(fullArchivePath, cancellationToken);
+                progress?.Report(100);
+                return true;
             }
+            catch (Exception error) when (error is IOException or InvalidDataException) { }
         }
 
-        var temporaryPath = fullDestinationPath + $".{Guid.NewGuid():N}.download";
         var mega = new MegaApiClient();
         try
         {
             await mega.LoginAnonymousAsync();
-            var node = await FindArchiveNodeAsync(mega, cancellationToken);
-            await mega.DownloadFileAsync(
-                node,
-                temporaryPath,
-                progress!,
-                cancellationToken);
-            await VerifyArchiveAsync(temporaryPath, cancellationToken);
-            File.Move(temporaryPath, fullDestinationPath, overwrite: true);
-            progress?.Report(100);
+            var node = await FindSourceNodeAsync(mega, installerPath is not null, cancellationToken);
+            var isArchive = node.Size == ExpectedArchiveSize;
+            var destination = isArchive ? fullArchivePath : installerPath!;
+            Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+            var pending = destination + $".{Guid.NewGuid():N}.download";
+            try
+            {
+                await mega.DownloadFileAsync(node, pending, progress!, cancellationToken);
+                if (isArchive) await VerifyArchiveAsync(pending, cancellationToken);
+                else await VerifyInstallerAsync(pending, cancellationToken);
+                File.Move(pending, destination, overwrite: true);
+                progress?.Report(100);
+                return isArchive;
+            }
+            finally { TryDelete(pending); }
         }
         finally
         {
-            TryDelete(temporaryPath);
             await TryLogoutAsync(mega);
         }
     }
@@ -112,16 +115,14 @@ internal static class CommunityGameInstallerBootstrap
         var root = Path.GetFullPath(workDirectory);
         var archivePath = Path.Combine(root, "dm-source.7z");
         var sourceDirectory = Path.Combine(root, "source");
+        var installerPath = Path.Combine(sourceDirectory, InstallerFileName);
         var legacyDirectory = Path.Combine(root, "legacy");
 
         Directory.CreateDirectory(root);
-        await DownloadArchiveAsync(archivePath, progress, cancellationToken);
-        await ExtractAndVerifyArchiveAsync(
-            archivePath,
-            sourceDirectory,
-            cancellationToken);
+        if (await DownloadSourceAsync(archivePath, installerPath, progress, cancellationToken))
+            await ExtractAndVerifyArchiveAsync(archivePath, sourceDirectory, cancellationToken);
         await ExtractAndVerifyLegacyPayloadAsync(
-            Path.Combine(sourceDirectory, "ac1install.exe"),
+            installerPath,
             legacyDirectory,
             cancellationToken);
         progress?.Report(100);
@@ -167,8 +168,9 @@ internal static class CommunityGameInstallerBootstrap
             cancellationToken);
     }
 
-    private static async Task<INode> FindArchiveNodeAsync(
+    private static async Task<INode> FindSourceNodeAsync(
         MegaApiClient mega,
+        bool allowInstaller,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -181,9 +183,10 @@ internal static class CommunityGameInstallerBootstrap
         var files = selectedFiles.Length == 0 ? allFiles : selectedFiles;
 
         var candidate = files
-            .Where(node => node.Size == ExpectedArchiveSize)
-            .OrderByDescending(node =>
-                string.Equals(node.Name, ArchiveFileName, StringComparison.OrdinalIgnoreCase))
+            .Where(node => node.Size == ExpectedArchiveSize || (allowInstaller && node.Size == ExpectedInstallerSize))
+            .OrderByDescending(node => node.Size == ExpectedArchiveSize)
+            .ThenByDescending(node => string.Equals(node.Name,
+                node.Size == ExpectedArchiveSize ? ArchiveFileName : InstallerFileName, StringComparison.OrdinalIgnoreCase))
             .ThenBy(node => node.Name, StringComparer.OrdinalIgnoreCase)
             .FirstOrDefault();
         if (candidate is not null)
@@ -196,9 +199,9 @@ internal static class CommunityGameInstallerBootstrap
             : string.Join(
                 "; ",
                 files.Take(50).Select(node => $"\"{Sanitize(node.Name)}\" ({node.Size:N0} bytes)"));
+        var expected = allowInstaller ? "the verified archive or original installer" : "the verified archive";
         throw new InvalidDataException(
-            $"The selected community folder did not expose the required Dark Majesty archive. " +
-            $"Expected {ExpectedArchiveSize:N0} bytes and SHA-256 {ExpectedArchiveSha256}. " +
+            $"The selected community folder did not expose {expected}. " +
             $"Folder ID: {SelectedFolderId}. Files exposed: {exposed}");
     }
 

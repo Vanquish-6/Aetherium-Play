@@ -27,6 +27,9 @@ if ($version -notmatch '^\d+\.\d+\.\d+$') {
 }
 
 Write-Host "Version: $version"
+Write-Host "Proving the Unreal-only download against the verified source archive..."
+dotnet run --project $patchTestsProject -c $Configuration -r win-x86 -p:AetheriumVersion=$version -- --prove-unreal-source-download
+if ($LASTEXITCODE -ne 0) { throw "Standalone Unreal data download verification failed." }
 Write-Host "Building Aetherium Launcher..."
 dotnet build $launcherProject -c $Configuration -r win-x86 -p:AetheriumVersion=$version
 if ($LASTEXITCODE -ne 0) {
@@ -104,10 +107,8 @@ $linuxHash = Get-FileHash -Algorithm SHA256 -LiteralPath $linuxTar
 Write-Host "Linux bundle: $linuxTar"
 Write-Host "Linux SHA-256: $($linuxHash.Hash)"
 
-if ($LauncherOnly -and -not (Test-Path -LiteralPath "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe") -and
-    -not (Test-Path -LiteralPath "${env:ProgramFiles}\Inno Setup 6\ISCC.exe")) {
-    choco install innosetup -y --no-progress
-    if ($LASTEXITCODE -ne 0) { throw "Installer compiler setup failed." }
+if ($LauncherOnly) {
+    exit 0
 }
 
 $innoCompilerCandidates = @(
@@ -140,7 +141,3 @@ Write-Host "Version: $version"
 Write-Host "SHA-256: $($setupHash.Hash)"
 Write-Host "Linux: $linuxTar"
 Write-Host "Linux SHA-256: $($linuxHash.Hash)"
-
-Write-Host "Proving the Unreal-only download against the verified source archive..."
-dotnet run --no-build --project $patchTestsProject -c $Configuration -r win-x86 -- --prove-unreal-source-download
-if ($LASTEXITCODE -ne 0) { throw "Standalone Unreal data download verification failed." }
