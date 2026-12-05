@@ -27,7 +27,7 @@ if ($version -notmatch '^\d+\.\d+\.\d+$') {
 }
 
 Write-Host "Version: $version"
-Write-Host "Proving the Unreal-only download against the verified source archive..."
+Write-Host "Proving the Unreal-only download and extraction in a path with spaces..."
 dotnet run --project $patchTestsProject -c $Configuration -r win-x86 -p:AetheriumVersion=$version -- --prove-unreal-source-download
 if ($LASTEXITCODE -ne 0) { throw "Standalone Unreal data download verification failed." }
 Write-Host "Building Aetherium Launcher..."
