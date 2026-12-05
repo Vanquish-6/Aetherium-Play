@@ -12,6 +12,25 @@ using AcLegacyLauncher;
 if (args.Length == 2 && args[0] == "--verify-addon-ui")
     return AddonUiChecks.Run(args[1]);
 
+if (args is ["--prove-unreal-source-download"])
+{
+    var work = Path.Combine(Path.GetTempPath(), "aetherium-unreal-source-" + Guid.NewGuid().ToString("N"));
+    var extracted = Path.Combine(work, "Data");
+    try
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(6));
+        CommunityGameInstallerBootstrap.ExtractUnrealBaseDataAsync(work, extracted, null, timeout.Token)
+            .GetAwaiter().GetResult();
+        True(UnrealBaseDataInstaller.HasData(extracted), "the verified community archive yields both Unreal base DATs");
+        Console.WriteLine("Unreal-only source download: PASS (verified archive and DAT extraction)");
+        return 0;
+    }
+    finally
+    {
+        if (Directory.Exists(work)) Directory.Delete(work, recursive: true);
+    }
+}
+
 if (args.Length == 2 && args[0] == "--render-launcher-layout")
 {
     Directory.CreateDirectory(args[1]);
@@ -111,6 +130,24 @@ if (args.Length == 0 || proveUnrealLaunch)
         UnrealGameData.EnsureReady(whiteData, [Path.Combine(proofRoot, "Missing Classic")], packaged, CancellationToken.None);
         True(File.ReadAllBytes(Path.Combine(whiteData, "cell.dat")).SequenceEqual(CreateFixtureDat(9)),
             "Unreal uses packaged game data when the Classic install is unavailable");
+
+        var downloaded = Path.Combine(proofRoot, "Downloaded Unreal Base");
+        var fresh = Path.Combine(proofRoot, "Unreal Only", "Red", "Data");
+        Directory.CreateDirectory(downloaded);
+        foreach (var name in GameInstallLayout.RequiredDataFiles)
+            File.WriteAllBytes(Path.Combine(downloaded, name), CreateFixtureDat(12, introArt: false));
+        True(UnrealBaseDataInstaller.HasData(downloaded), "the Unreal-only seed contains a readable DAT pair");
+        UnrealGameData.EnsureReady(fresh, [], Path.Combine(proofRoot, "Missing Packaged Data"),
+            CancellationToken.None, downloadedDirectory: downloaded);
+        True(UnrealBaseDataInstaller.HasData(fresh) &&
+             !File.Exists(Path.Combine(fresh, GameInstallLayout.ClientFileName)),
+            "a fresh Unreal-only slot uses its downloaded base DATs and can patch without a Classic client");
+        var freshPatch = Path.Combine(fresh, "cell.clidat");
+        File.WriteAllBytes(freshPatch, [1]);
+        UnrealGameData.ArchivePatchCaches(fresh, CancellationToken.None);
+        True(UnrealBaseDataInstaller.HasData(fresh) && !File.Exists(freshPatch) &&
+             Directory.EnumerateFiles(fresh, "cell.clidat.backup-*").Count() == 1,
+            "refreshing Unreal data archives the selected patch with the base DAT pair intact");
 
         var old = Path.Combine(proofRoot, "Classic Without Startup Art");
         Directory.CreateDirectory(old);

@@ -265,7 +265,20 @@ static class Program
 
         return RunProgressOperation(
             "Installing the Unreal client",
-            (progress, token) => UnrealClientInstaller.InstallFromSetupAsync(catalog, progress, token),
+            async (progress, token) =>
+            {
+                var needsBaseData = GameInstallLayout.FindDefaultInstallDirectory() is null
+                    && !UnrealBaseDataInstaller.HasData(UnrealBaseDataInstaller.DataDirectory);
+                var clientProgress = needsBaseData
+                    ? new Progress<double>(value => progress.Report(value * 0.94)) : progress;
+                await UnrealClientInstaller.InstallFromSetupAsync(catalog, clientProgress, token);
+                if (needsBaseData)
+                {
+                    var dataProgress = new Progress<double>(value => progress.Report(94 + value * 0.05));
+                    await Task.Run(() => UnrealBaseDataInstaller.EnsureReadyAsync(dataProgress, token), token);
+                    progress.Report(100);
+                }
+            },
             ex => ex.Message);
     }
 

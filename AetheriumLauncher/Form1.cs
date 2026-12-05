@@ -734,6 +734,7 @@ public partial class Form1 : Form
             dialog.ShowDialog(this);
         });
         menu.Items.Add("Install or Repair Unreal...", null, RepairUnrealClient_Click);
+        menu.Items.Add("Refresh Unreal Game Data", null, async (_, _) => await RepairUnrealAsync(dataOnly: true));
         menu.Items.Add("Copy Unreal Diagnostics", null, CopyUnrealDiagnostics_Click);
         menu.Items.Add(new ToolStripSeparator());
         var skinMenu = new ToolStripMenuItem("Launcher Skin");
@@ -1338,29 +1339,44 @@ public partial class Form1 : Form
         e.SuppressKeyPress = true;
     }
 
-    private async void RepairUnrealClient_Click(object? sender, EventArgs e)
+    private async void RepairUnrealClient_Click(object? sender, EventArgs e) =>
+        await RepairUnrealAsync(dataOnly: false);
+
+    private async Task RepairUnrealAsync(bool dataOnly)
     {
         if (layoutPreviewConfig is not null || preparingUnrealClient) return;
         UnrealDiagnostics? diagnostics = null;
+        if (dataOnly) preparingUnrealClient = true;
         try
         {
             var config = ReadFormConfig();
             diagnostics = UnrealDiagnostics.Begin(UnrealClientLauncher.GetUserDirectory(config.SelectedSlotId), config.Port, repair: true);
-            diagnostics.Write("Checking the signed Unreal download");
-            var installed = await PrepareUnrealClientAsync(config.UnrealInstallPath, reinstall: true);
+            diagnostics.Write(dataOnly ? "Checking the current Unreal installation" : "Checking the signed Unreal download");
+            var installed = dataOnly
+                ? UnrealClientLauncher.FindInstalledDirectory(config.UnrealInstallPath)
+                    ?? throw new FileNotFoundException("Install Unreal before refreshing its game data.")
+                : await PrepareUnrealClientAsync(config.UnrealInstallPath, reinstall: true);
             if (installed is null || IsDisposed)
             {
                 diagnostics.Write("Repair cancelled");
                 return;
             }
-            diagnostics.Write($"Verified replacement at {installed}");
+            if (!dataOnly) diagnostics.Write($"Verified replacement at {installed}");
             SaveControlsToConfig();
             config.UnrealInstallPath = installed;
-            await Task.Run(() => UnrealClientLauncher.PrepareGameData(config, launchCancellation.Token, diagnostics.Write), launchCancellation.Token);
+            var ready = await RunWithUnrealBaseDataAsync(() =>
+            {
+                UnrealClientLauncher.PrepareGameData(config, launchCancellation.Token, diagnostics.Write, refreshPatches: dataOnly);
+                return installed;
+            }, diagnostics);
+            if (ready is null || IsDisposed) return;
             diagnostics.Write("Repair finished preparing the selected slot");
             if (IsDisposed) return;
             var play = clientChoice.SelectedIndex == 1 ? "Click Play." : "Select Unreal and click Play.";
-            MessageBox.Show(this, $"The Unreal client is ready. {play}", LauncherName);
+            var message = dataOnly
+                ? $"Unreal will download fresh patch data for this realm. {play}"
+                : $"The Unreal client is ready. {play}";
+            MessageBox.Show(this, message, LauncherName);
         }
         catch (OperationCanceledException) when (launchCancellation.IsCancellationRequested) { }
         catch (Exception error)
@@ -1368,6 +1384,10 @@ public partial class Form1 : Form
             diagnostics?.Failure(error);
             if (!IsDisposed)
                 MessageBox.Show(this, error.Message, "Aetherium Play · Unreal repair", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+        finally
+        {
+            if (dataOnly) preparingUnrealClient = false;
         }
     }
 
@@ -1394,6 +1414,33 @@ public partial class Form1 : Form
         finally
         {
             if (menuItem is not null && !IsDisposed) menuItem.Enabled = true;
+        }
+    }
+
+    private async Task<T?> RunWithUnrealBaseDataAsync<T>(Func<T> operation, UnrealDiagnostics diagnostics)
+        where T : class
+    {
+        var token = launchCancellation.Token;
+        try { return await Task.Run(operation, token); }
+        catch (UnrealBaseDataMissingException)
+        {
+            diagnostics.Write("Downloading verified Unreal base game data");
+            using var form = new DownloadProgressForm("Preparing Unreal game data", async (progress, cancel) =>
+            {
+                using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, cancel);
+                await Task.Run(() => UnrealBaseDataInstaller.EnsureReadyAsync(progress, linked.Token), linked.Token);
+            }, describeFailure: _ => null);
+            form.ShowDialog(this);
+            token.ThrowIfCancellationRequested();
+            if (form.ExitCode == 2)
+            {
+                diagnostics.Write("Unreal game-data download cancelled");
+                return null;
+            }
+            if (form.ExitCode != 0)
+                throw form.Failure ?? new IOException("The Unreal game-data download did not finish.");
+            diagnostics.Write("Verified the downloaded Unreal base game data");
+            return await Task.Run(operation, token);
         }
     }
 
@@ -1473,12 +1520,12 @@ public partial class Form1 : Form
             else ClientLauncher.ValidateForLaunch(config);
             SaveControlsToConfig();
 
-            var result = await Task.Run(
-                () => unrealDiagnostics is not null ? UnrealClientLauncher.Start(config, launchCancellation.Token, unrealDiagnostics) : ClientLauncher.Start(
-                    config,
-                    ClientLauncher.GetRepositoryToolsDirectory(),
-                    cancellationToken: launchCancellation.Token),
-                launchCancellation.Token);
+            var result = unrealDiagnostics is not null
+                ? await RunWithUnrealBaseDataAsync(
+                    () => UnrealClientLauncher.Start(config, launchCancellation.Token, unrealDiagnostics), unrealDiagnostics)
+                : await Task.Run(() => ClientLauncher.Start(config, ClientLauncher.GetRepositoryToolsDirectory(),
+                    cancellationToken: launchCancellation.Token), launchCancellation.Token);
+            if (result is null) return;
             TrackRuntimeGuard(result);
         }
         catch (OperationCanceledException) when (launchCancellation.IsCancellationRequested)
@@ -1808,9 +1855,13 @@ public partial class Form1 : Form
             }
         }
 
+        var firstUnreal = FindDefaultInstallDirectory() is null
+            ? UnrealClientLauncher.FindInstalledDirectory(null) : null;
         return (new LaunchConfig
         {
             InstallPath = installPath,
+            UnrealInstallPath = firstUnreal ?? LaunchConfig.DefaultUnrealInstallPath,
+            UseUnrealClient = firstUnreal is not null,
             Skin = ReadInstallerSkinPreference() ?? DefaultSkinName,
         }, false);
     }

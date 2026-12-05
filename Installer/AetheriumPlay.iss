@@ -48,8 +48,9 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription: "Additional shortcuts:"
 Name: "skin\default"; Description: "&Default"; GroupDescription: "Launcher skin:"; Flags: exclusive
 Name: "skin\pk"; Description: "&PK"; GroupDescription: "Launcher skin:"; Flags: exclusive unchecked
+Name: "classic"; Description: "Install the &Classic client"; GroupDescription: "Game clients:"
+Name: "unreal"; Description: "Install the &Unreal client (about 4 GB)"; GroupDescription: "Game clients:"; Flags: unchecked
 Name: "aethtank"; Description: "Install the optional &Aeth-Tank add-on (starts paused)"; GroupDescription: "Optional add-ons:"; Flags: unchecked
-Name: "unreal"; Description: "Download the optional &Unreal client (once, about 4 GB)"; GroupDescription: "Optional add-ons:"; Flags: unchecked
 
 [Files]
 Source: "{#PublishDir}\*"; DestDir: "{app}"; Excludes: "*.pdb"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -64,17 +65,17 @@ Source: "..\tools\dgvoodoo\extracted\dgVoodoo.conf"; DestDir: "{app}\dgvoodoo\ex
 
 [Registry]
 #ifndef TestBuild
-Root: HKLM; Subkey: "SOFTWARE\WOW6432Node\Microsoft\Microsoft Games\Asheron's Call\1.00"; ValueType: dword; ValueName: "UseHardware"; ValueData: "1"; Flags: uninsdeletevalue
-Root: HKLM; Subkey: "SOFTWARE\WOW6432Node\Microsoft\Microsoft Games\Asheron's Call\1.00"; ValueType: dword; ValueName: "DoubleBuffer"; ValueData: "2"; Flags: uninsdeletevalue
-Root: HKLM; Subkey: "SOFTWARE\WOW6432Node\Microsoft\Microsoft Games\Asheron's Call\1.00"; ValueType: dword; ValueName: "FullScreen"; ValueData: "1"; Flags: uninsdeletevalue
-Root: HKLM; Subkey: "SOFTWARE\WOW6432Node\Microsoft\Microsoft Games\Asheron's Call\1.00"; ValueType: dword; ValueName: "ZBuffer2"; ValueData: "0"; Flags: uninsdeletevalue
-Root: HKLM; Subkey: "SOFTWARE\WOW6432Node\Microsoft\Microsoft Games\Asheron's Call\1.00"; ValueType: dword; ValueName: "ScreenWidth"; ValueData: "800"; Flags: uninsdeletevalue
-Root: HKLM; Subkey: "SOFTWARE\WOW6432Node\Microsoft\Microsoft Games\Asheron's Call\1.00"; ValueType: dword; ValueName: "ScreenHeight"; ValueData: "600"; Flags: uninsdeletevalue
+Root: HKLM; Subkey: "SOFTWARE\WOW6432Node\Microsoft\Microsoft Games\Asheron's Call\1.00"; ValueType: dword; ValueName: "UseHardware"; ValueData: "1"; Flags: uninsdeletevalue; Tasks: classic
+Root: HKLM; Subkey: "SOFTWARE\WOW6432Node\Microsoft\Microsoft Games\Asheron's Call\1.00"; ValueType: dword; ValueName: "DoubleBuffer"; ValueData: "2"; Flags: uninsdeletevalue; Tasks: classic
+Root: HKLM; Subkey: "SOFTWARE\WOW6432Node\Microsoft\Microsoft Games\Asheron's Call\1.00"; ValueType: dword; ValueName: "FullScreen"; ValueData: "1"; Flags: uninsdeletevalue; Tasks: classic
+Root: HKLM; Subkey: "SOFTWARE\WOW6432Node\Microsoft\Microsoft Games\Asheron's Call\1.00"; ValueType: dword; ValueName: "ZBuffer2"; ValueData: "0"; Flags: uninsdeletevalue; Tasks: classic
+Root: HKLM; Subkey: "SOFTWARE\WOW6432Node\Microsoft\Microsoft Games\Asheron's Call\1.00"; ValueType: dword; ValueName: "ScreenWidth"; ValueData: "800"; Flags: uninsdeletevalue; Tasks: classic
+Root: HKLM; Subkey: "SOFTWARE\WOW6432Node\Microsoft\Microsoft Games\Asheron's Call\1.00"; ValueType: dword; ValueName: "ScreenHeight"; ValueData: "600"; Flags: uninsdeletevalue; Tasks: classic
 ; A saved accelerator name makes client.exe exit before its window stays up.
-Root: HKLM; Subkey: "SOFTWARE\WOW6432Node\Microsoft\Microsoft Games\Asheron's Call\1.00"; ValueType: none; ValueName: "DirectDrawDevice"; Flags: deletevalue dontcreatekey
-Root: HKLM; Subkey: "SOFTWARE\WOW6432Node\Microsoft\Microsoft Games\Asheron's Call\1.00"; ValueType: none; ValueName: "DirectDrawGUID"; Flags: deletevalue dontcreatekey
-Root: HKLM; Subkey: "SOFTWARE\Microsoft\Microsoft Games\Asheron's Call\1.00"; ValueType: none; ValueName: "DirectDrawDevice"; Flags: deletevalue dontcreatekey
-Root: HKLM; Subkey: "SOFTWARE\Microsoft\Microsoft Games\Asheron's Call\1.00"; ValueType: none; ValueName: "DirectDrawGUID"; Flags: deletevalue dontcreatekey
+Root: HKLM; Subkey: "SOFTWARE\WOW6432Node\Microsoft\Microsoft Games\Asheron's Call\1.00"; ValueType: none; ValueName: "DirectDrawDevice"; Flags: deletevalue dontcreatekey; Tasks: classic
+Root: HKLM; Subkey: "SOFTWARE\WOW6432Node\Microsoft\Microsoft Games\Asheron's Call\1.00"; ValueType: none; ValueName: "DirectDrawGUID"; Flags: deletevalue dontcreatekey; Tasks: classic
+Root: HKLM; Subkey: "SOFTWARE\Microsoft\Microsoft Games\Asheron's Call\1.00"; ValueType: none; ValueName: "DirectDrawDevice"; Flags: deletevalue dontcreatekey; Tasks: classic
+Root: HKLM; Subkey: "SOFTWARE\Microsoft\Microsoft Games\Asheron's Call\1.00"; ValueType: none; ValueName: "DirectDrawGUID"; Flags: deletevalue dontcreatekey; Tasks: classic
 #endif
 
 [Icons]
@@ -82,13 +83,13 @@ Name: "{autoprograms}\Aetherium Play"; Filename: "{app}\{#MyAppExeName}"
 Name: "{autodesktop}\Aetherium Play"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\{#MyAppExeName}"; Parameters: "--prepare-community-game-installer ""{commonappdata}\AetheriumPlay\Bootstrap"""; StatusMsg: "Downloading the original Dark Majesty installer (about 230 MB). On a slow connection this can take several minutes. Leave this window open..."; Check: IsLegacyGameInstallRequired; AfterInstall: PatchLegacyInstallerPayload; Flags: waituntilterminated
-Filename: "{commonappdata}\AetheriumPlay\Bootstrap\legacy\Disk1\setup.exe"; WorkingDir: "{commonappdata}\AetheriumPlay\Bootstrap\legacy\Disk1"; StatusMsg: "Complete the original Dark Majesty installation wizard..."; Check: IsLegacyGameInstallRequired; BeforeInstall: ExplainLegacyInstaller; AfterInstall: WaitForLegacyInstaller; Flags: waituntilterminated
-Filename: "{sys}\taskkill.exe"; Parameters: "/F /T /IM aclauncher.exe"; StatusMsg: "Closing the obsolete original launcher..."; Check: IsLegacyGameInstallRequired; Flags: runhidden waituntilterminated
+Filename: "{app}\{#MyAppExeName}"; Parameters: "--prepare-community-game-installer ""{commonappdata}\AetheriumPlay\Bootstrap"""; StatusMsg: "Downloading the original Dark Majesty installer (about 230 MB). On a slow connection this can take several minutes. Leave this window open..."; Tasks: classic; Check: IsLegacyGameInstallRequired; AfterInstall: PatchLegacyInstallerPayload; Flags: waituntilterminated
+Filename: "{commonappdata}\AetheriumPlay\Bootstrap\legacy\Disk1\setup.exe"; WorkingDir: "{commonappdata}\AetheriumPlay\Bootstrap\legacy\Disk1"; StatusMsg: "Complete the original Dark Majesty installation wizard..."; Tasks: classic; Check: IsLegacyGameInstallRequired; BeforeInstall: ExplainLegacyInstaller; AfterInstall: WaitForLegacyInstaller; Flags: waituntilterminated
+Filename: "{sys}\taskkill.exe"; Parameters: "/F /T /IM aclauncher.exe"; StatusMsg: "Closing the obsolete original launcher..."; Tasks: classic; Check: IsLegacyGameInstallRequired; Flags: runhidden waituntilterminated
 
-Filename: "{app}\{#MyAppExeName}"; Parameters: "--install-community-client-from-file ""{param:COMMUNITYCLIENTFILE|}"" ""{code:GetGameInstallDir}"""; StatusMsg: "Installing and verifying the Dark Majesty client..."; Check: HasCommunityClientFile; BeforeInstall: EnsureGameInstallDir; AfterInstall: VerifyCommunityClient; Flags: waituntilterminated
-Filename: "{app}\{#MyAppExeName}"; Parameters: "--install-community-client-with-progress ""{code:GetGameInstallDir}"""; StatusMsg: "Downloading and verifying the Dark Majesty client. On a slow connection this can take a few minutes..."; Check: not HasCommunityClientFile; BeforeInstall: EnsureGameInstallDir; AfterInstall: VerifyCommunityClient; Flags: waituntilterminated
-Filename: "{app}\{#MyAppExeName}"; Parameters: "--configure-aetherium-install ""{code:GetGameInstallDir}"" ""{code:GetSelectedSkin}"""; StatusMsg: "Configuring Aetherium Play for play.aetherium.ac:9000..."; BeforeInstall: EnsureGameInstallDir; AfterInstall: VerifyLauncherConfiguration; Flags: runhidden waituntilterminated
+Filename: "{app}\{#MyAppExeName}"; Parameters: "--install-community-client-from-file ""{param:COMMUNITYCLIENTFILE|}"" ""{code:GetGameInstallDir}"""; StatusMsg: "Installing and verifying the Dark Majesty client..."; Tasks: classic; Check: HasCommunityClientFile; BeforeInstall: EnsureGameInstallDir; AfterInstall: VerifyCommunityClient; Flags: waituntilterminated
+Filename: "{app}\{#MyAppExeName}"; Parameters: "--install-community-client-with-progress ""{code:GetGameInstallDir}"""; StatusMsg: "Downloading and verifying the Dark Majesty client. On a slow connection this can take a few minutes..."; Tasks: classic; Check: not HasCommunityClientFile; BeforeInstall: EnsureGameInstallDir; AfterInstall: VerifyCommunityClient; Flags: waituntilterminated
+Filename: "{app}\{#MyAppExeName}"; Parameters: "--configure-aetherium-install ""{code:GetGameInstallDir}"" ""{code:GetSelectedSkin}"""; StatusMsg: "Configuring Aetherium Play for play.aetherium.ac:9000..."; Tasks: classic; BeforeInstall: EnsureGameInstallDir; AfterInstall: VerifyLauncherConfiguration; Flags: runhidden waituntilterminated
 ; Add-ons live under the player's LocalAppData, so this runs as the original user, not the
 ; elevated setup account. The exit code is not checked: no published release must not fail setup.
 Filename: "{app}\{#MyAppExeName}"; Parameters: "--install-aeth-tank"; StatusMsg: "Installing the optional Aeth-Tank add-on..."; Tasks: aethtank; Flags: runasoriginaluser runhidden waituntilterminated
@@ -584,7 +585,7 @@ procedure InitializeWizard();
 begin
   LegacyGameInstallRequired := not TryResolveGameInstallDir(ResolvedGameInstallDir);
   if LegacyGameInstallRequired then
-    LogSetup('No complete Dark Majesty folder found yet; the original installer will run.')
+    LogSetup('No complete Dark Majesty folder detected.')
   else
     LogSetup('Using existing Dark Majesty folder: ' + ResolvedGameInstallDir);
 end;

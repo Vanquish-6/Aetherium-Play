@@ -104,12 +104,22 @@ public static class UnrealClientLauncher
     private static string GetProjectDirectory(string executable) =>
         Path.GetFullPath(Path.Combine(Path.GetDirectoryName(executable)!, "..", ".."));
 
-    internal static void PrepareGameData(LaunchConfig config, CancellationToken cancellationToken, Action<string>? report = null)
+    internal static void PrepareGameData(LaunchConfig config, CancellationToken cancellationToken,
+        Action<string>? report = null, bool refreshPatches = false)
     {
         config.SyncSelectedSlotToLaunchFields();
         var executable = ResolveExecutable(config.UnrealInstallPath);
         using var installLock = UnrealClientInstaller.LockManagedInstallForLaunch(executable);
-        PrepareGameData(config, GetProjectDirectory(executable), GetUserDirectory(config.SelectedSlotId), cancellationToken, report);
+        var projectDirectory = GetProjectDirectory(executable);
+        var userDirectory = GetUserDirectory(config.SelectedSlotId);
+        if (refreshPatches)
+        {
+            RequireClosedForInstall();
+            using var verified = UnrealReleaseVerifier.OpenVerifiedExecutable(projectDirectory, executable);
+        }
+        PrepareGameData(config, projectDirectory, userDirectory, cancellationToken, report);
+        if (refreshPatches)
+            UnrealGameData.ArchivePatchCaches(UnrealGameData.GetDirectory(userDirectory, config.Port), cancellationToken, report);
     }
 
     private static void PrepareGameData(LaunchConfig config, string projectDirectory, string userDirectory,

@@ -139,6 +139,22 @@ internal static class CommunityGameInstallerBootstrap
             cancellationToken);
     }
 
+    internal static async Task ExtractUnrealBaseDataAsync(string workDirectory, string destination,
+        IProgress<double>? progress, CancellationToken cancellationToken)
+    {
+        await PrepareInstallerAsync(workDirectory, progress, cancellationToken);
+        var disk = Path.Combine(workDirectory, "legacy", "Disk1");
+        var extractor = Path.Combine(AppContext.BaseDirectory, "Unshield", "unshield.exe");
+        if (!File.Exists(extractor))
+            throw new FileNotFoundException("Aetherium Play is missing its Unreal data extractor.", extractor);
+        Directory.CreateDirectory(destination);
+        var result = await RunProcessAsync(extractor,
+            ["-j", "-L", "-d", destination, "x", "data1.cab", .. GameInstallLayout.RequiredDataFiles],
+            disk, cancellationToken);
+        if (result.ExitCode != 0)
+            throw new InvalidDataException($"Unreal game-data extraction failed (code {result.ExitCode}). {result.Error}");
+    }
+
     public static Task VerifyInstallerAsync(
         string path,
         CancellationToken cancellationToken = default)
@@ -390,7 +406,14 @@ internal static class CommunityGameInstallerBootstrap
             ?? throw new InvalidOperationException($"Could not start {fileName}.");
         var outputTask = process.StandardOutput.ReadToEndAsync(cancellationToken);
         var errorTask = process.StandardError.ReadToEndAsync(cancellationToken);
-        await process.WaitForExitAsync(cancellationToken);
+        try { await process.WaitForExitAsync(cancellationToken); }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            try { if (!process.HasExited) process.Kill(entireProcessTree: true); }
+            catch (InvalidOperationException) { }
+            await process.WaitForExitAsync();
+            throw;
+        }
         return new ProcessResult(
             process.ExitCode,
             await outputTask,

@@ -21,7 +21,8 @@ public sealed class LaunchConfig
 
     public bool UseUnrealClient { get; set; }
 
-    public string UnrealInstallPath { get; set; } = @"C:\ACDM-Unreal\Windows";
+    public const string DefaultUnrealInstallPath = @"C:\ACDM-Unreal\Windows";
+    public string UnrealInstallPath { get; set; } = DefaultUnrealInstallPath;
 
     public string TicketKey { get; set; } = string.Empty;
 

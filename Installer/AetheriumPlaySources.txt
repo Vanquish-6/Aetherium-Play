@@ -7,6 +7,10 @@ exact size and SHA-256 verification.
 
 The historical installer and client.exe are hosted by the ACCPP community.
 
+For an Unreal-only setup, Aetherium Play extracts portal.dat and cell.dat
+from the verified ACCPP archive using the bundled Unshield helper. Unreal
+applies the selected realm's updates to its own copy of those files.
+
 1. ORIGINAL DARK MAJESTY INSTALLER ARCHIVE
 
 ACCPP community source:

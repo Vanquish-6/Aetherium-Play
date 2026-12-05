@@ -1,5 +1,10 @@
 namespace AcLegacyLauncher;
 
+internal sealed class UnrealBaseDataMissingException()
+    : IOException("Unreal needs a readable portal.dat and cell.dat pair.")
+{
+}
+
 internal static class UnrealGameData
 {
     private const string PortalFile = "portal.dat";
@@ -24,7 +29,8 @@ internal static class UnrealGameData
     }
 
     internal static void EnsureReady(string directory, IEnumerable<string> classicDirectories,
-        string packagedDirectory, CancellationToken cancellationToken, Action<string>? report = null)
+        string packagedDirectory, CancellationToken cancellationToken, Action<string>? report = null,
+        string? downloadedDirectory = null)
     {
         report?.Invoke($"Preparing slot data in {directory}");
         using var targetLease = SharedDatLaunchGate.AcquireWhenAvailable(directory, cancellationToken);
@@ -52,7 +58,9 @@ internal static class UnrealGameData
         {
             Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory)),
         };
-        var candidates = classicDirectories.Select(path => new Seed(path, true)).Append(new Seed(packagedDirectory, false));
+        var candidates = classicDirectories.Select(path => new Seed(path, "Classic", IsClassic: true))
+            .Append(new Seed(packagedDirectory, "Packaged Unreal"))
+            .Append(new Seed(downloadedDirectory ?? UnrealBaseDataInstaller.DataDirectory, "Downloaded Unreal"));
         Seed? fallback = null;
         foreach (var candidate in candidates)
         {
@@ -96,9 +104,7 @@ internal static class UnrealGameData
             }
         }
 
-        throw new FileNotFoundException("Unreal needs readable portal.dat and cell.dat. " +
-            "Select Classic in Aetherium Play, then use Room > Browse Install Folder to choose your Dark Majesty folder. " +
-            "Aetherium Play Setup can install the Classic files if they are missing.");
+        throw new UnrealBaseDataMissingException();
     }
 
     private static bool TryInspectSeed(Seed seed, Action<string>? report, out bool hasIntroArt)
@@ -123,12 +129,28 @@ internal static class UnrealGameData
         return portal.IsReadable && cell.IsReadable;
     }
 
-    private readonly record struct Seed(string Directory, bool IsClassic)
+    private readonly record struct Seed(string Directory, string Label, bool IsClassic = false)
     {
-        internal string Label => IsClassic ? "Classic" : "Packaged Unreal";
+        internal SharedDatLaunchLease Acquire(CancellationToken cancellationToken) =>
+            SharedDatLaunchGate.AcquireWhenAvailable(Directory, cancellationToken);
+    }
 
-        internal SharedDatLaunchLease? Acquire(CancellationToken cancellationToken) =>
-            IsClassic ? SharedDatLaunchGate.AcquireWhenAvailable(Directory, cancellationToken) : null;
+    internal static void ArchivePatchCaches(string directory, CancellationToken cancellationToken, Action<string>? report = null)
+    {
+        using var lease = SharedDatLaunchGate.AcquireWhenAvailable(directory, cancellationToken);
+        foreach (var name in GameInstallLayout.RequiredDataFiles)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            ArchivePatch(Path.Combine(directory, name), report);
+        }
+    }
+
+    private static void ArchivePatch(string datPath, Action<string>? report)
+    {
+        var sidecar = Path.ChangeExtension(datPath, ".clidat");
+        if (!File.Exists(sidecar)) return;
+        File.Move(sidecar, sidecar + ".backup-" + Guid.NewGuid().ToString("N"));
+        report?.Invoke($"Archived the previous patch cache for {Path.GetFileName(datPath)}");
     }
 
     private static void PublishFiles(Seed seed, string directory, IEnumerable<string> needed,
@@ -156,12 +178,7 @@ internal static class UnrealGameData
                 cancellationToken.ThrowIfCancellationRequested();
 
                 // This patch cache belongs to the old base file. Archive it so Unreal can rebuild it.
-                var sidecar = Path.ChangeExtension(target, ".clidat");
-                if (File.Exists(sidecar))
-                {
-                    File.Move(sidecar, sidecar + ".backup-" + Guid.NewGuid().ToString("N"));
-                    report?.Invoke($"Archived the previous patch cache for {name}");
-                }
+                ArchivePatch(target, report);
                 File.Move(pending, target, overwrite: true);
                 report?.Invoke($"Prepared {name} from {seed.Label} data");
             }
