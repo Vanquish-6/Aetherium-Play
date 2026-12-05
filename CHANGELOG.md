@@ -1,13 +1,12 @@
 # Changelog
 
-## Unreleased
+## 1.0.53 - 2026-12-04
 
 - Choose Classic, Unreal, or both in Aetherium Play Setup. Unreal can download its own base game data and update it when you connect.
 - **Tools → Refresh Unreal Game Data** backs up the selected realm's patch cache and downloads it again on the next Play.
 - **Copy Unreal Diagnostics** includes the client's world-entry trace when available. It shows spawn placement, destination terrain progress, and DAT records that failed to load.
 - Setup accepts the verified original installer when the community folder serves it directly.
 - Unreal diagnostics check every saved portal and cell patch record before reporting the patch as readable.
-- The updated Unreal client names the stage that timed out during character entry.
 
 ## 1.0.52 - 2026-12-04
 
