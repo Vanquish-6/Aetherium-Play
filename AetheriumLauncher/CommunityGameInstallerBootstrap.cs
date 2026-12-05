@@ -148,13 +148,42 @@ internal static class CommunityGameInstallerBootstrap
         var extractor = Path.Combine(AppContext.BaseDirectory, "Unshield", "unshield.exe");
         if (!File.Exists(extractor))
             throw new FileNotFoundException("Aetherium Play is missing its Unreal data extractor.", extractor);
-        Directory.CreateDirectory(destination);
+        var list = new ProcessStartInfo(extractor) { WorkingDirectory = disk };
+        list.ArgumentList.Add("l");
+        list.ArgumentList.Add("data1.cab");
+        var listed = await RunProcessAsync(list, cancellationToken);
+        if (listed.ExitCode != 0)
+            throw new InvalidDataException($"Unreal game-data listing failed (code {listed.ExitCode}). {listed.Error}");
+
+        // Unshield matches archive filenames case-sensitively and keeps file groups.
+        var filenames = listed.Output.Split('\n')
+            .Select(line => Path.GetFileName(line.Trim()))
+            .Where(name => GameInstallLayout.RequiredDataFiles.Contains(name, StringComparer.OrdinalIgnoreCase))
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+        if (!GameInstallLayout.RequiredDataFiles.All(name => filenames.Contains(name, StringComparer.OrdinalIgnoreCase)))
+            throw new InvalidDataException("The verified installer cabinet is missing the Unreal base DAT filenames.");
+
+        var cabinetData = Path.Combine(workDirectory, "CabinetData");
+        Directory.CreateDirectory(cabinetData);
         var extract = new ProcessStartInfo(extractor) { WorkingDirectory = disk };
-        string[] arguments = ["-j", "-L", "-d", destination, "x", "data1.cab", .. GameInstallLayout.RequiredDataFiles];
+        string[] arguments = ["-j", "-L", "-d", cabinetData, "x", "data1.cab", .. filenames];
         foreach (var argument in arguments) extract.ArgumentList.Add(argument);
         var result = await RunProcessAsync(extract, cancellationToken);
         if (result.ExitCode != 0)
             throw new InvalidDataException($"Unreal game-data extraction failed (code {result.ExitCode}). {result.Error}");
+
+        Directory.CreateDirectory(destination);
+        foreach (var name in GameInstallLayout.RequiredDataFiles)
+        {
+            var files = Directory.GetFiles(cabinetData, name, SearchOption.AllDirectories);
+            if (files.Length != 1)
+                throw new InvalidDataException($"The verified installer extracted {files.Length} copies of {name}.");
+            var data = UnrealDatProbe.Inspect(files[0]);
+            if (!data.IsReadable)
+                throw new InvalidDataException($"The verified installer did not yield readable {name}. {data.Describe()}");
+            File.Move(files[0], Path.Combine(destination, name), overwrite: true);
+        }
     }
 
     public static Task VerifyInstallerAsync(
