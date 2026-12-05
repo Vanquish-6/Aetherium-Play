@@ -149,9 +149,10 @@ internal static class CommunityGameInstallerBootstrap
         if (!File.Exists(extractor))
             throw new FileNotFoundException("Aetherium Play is missing its Unreal data extractor.", extractor);
         Directory.CreateDirectory(destination);
-        var result = await RunProcessAsync(extractor,
-            ["-j", "-L", "-d", destination, "x", "data1.cab", .. GameInstallLayout.RequiredDataFiles],
-            disk, cancellationToken);
+        var extract = new ProcessStartInfo(extractor) { WorkingDirectory = disk };
+        string[] arguments = ["-j", "-L", "-d", destination, "x", "data1.cab", .. GameInstallLayout.RequiredDataFiles];
+        foreach (var argument in arguments) extract.ArgumentList.Add(argument);
+        var result = await RunProcessAsync(extract, cancellationToken);
         if (result.ExitCode != 0)
             throw new InvalidDataException($"Unreal game-data extraction failed (code {result.ExitCode}). {result.Error}");
     }
@@ -335,11 +336,20 @@ internal static class CommunityGameInstallerBootstrap
 
             try
             {
-                var result = await RunProcessAsync(
-                    installerPath,
-                    [$"/extract_all:{legacyDirectory}"],
-                    Path.GetDirectoryName(installerPath)!,
-                    cancellationToken);
+                // InstallShield parses this switch from the raw command line.
+                // It expects the destination quoted after the colon.
+                var extract = new ProcessStartInfo(installerPath, $"/extract_all:\"{legacyDirectory}\"")
+                {
+                    WorkingDirectory = Path.GetDirectoryName(installerPath)!,
+                };
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                timeout.CancelAfter(TimeSpan.FromMinutes(2));
+                ProcessResult result;
+                try { result = await RunProcessAsync(extract, timeout.Token); }
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                {
+                    throw new IOException("The original installer did not finish extracting within two minutes.");
+                }
                 if (result.ExitCode != 0)
                 {
                     throw new InvalidDataException(
@@ -386,27 +396,16 @@ internal static class CommunityGameInstallerBootstrap
     }
 
     private static async Task<ProcessResult> RunProcessAsync(
-        string fileName,
-        IReadOnlyList<string> arguments,
-        string workingDirectory,
+        ProcessStartInfo startInfo,
         CancellationToken cancellationToken)
     {
-        var startInfo = new ProcessStartInfo
-        {
-            FileName = fileName,
-            WorkingDirectory = workingDirectory,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-        };
-        foreach (var argument in arguments)
-        {
-            startInfo.ArgumentList.Add(argument);
-        }
+        startInfo.UseShellExecute = false;
+        startInfo.CreateNoWindow = true;
+        startInfo.RedirectStandardOutput = true;
+        startInfo.RedirectStandardError = true;
 
         using var process = Process.Start(startInfo)
-            ?? throw new InvalidOperationException($"Could not start {fileName}.");
+            ?? throw new InvalidOperationException($"Could not start {startInfo.FileName}.");
         var outputTask = process.StandardOutput.ReadToEndAsync(cancellationToken);
         var errorTask = process.StandardError.ReadToEndAsync(cancellationToken);
         try { await process.WaitForExitAsync(cancellationToken); }

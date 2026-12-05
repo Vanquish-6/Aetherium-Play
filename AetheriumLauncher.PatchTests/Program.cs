@@ -14,7 +14,7 @@ if (args.Length == 2 && args[0] == "--verify-addon-ui")
 
 if (args is ["--prove-unreal-source-download"])
 {
-    var work = Path.Combine(Path.GetTempPath(), "aetherium-unreal-source-" + Guid.NewGuid().ToString("N"));
+    var work = Path.Combine(Path.GetTempPath(), "Aetherium Unreal Source " + Guid.NewGuid().ToString("N"));
     var extracted = Path.Combine(work, "Data");
     try
     {
