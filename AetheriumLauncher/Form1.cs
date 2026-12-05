@@ -734,6 +734,7 @@ public partial class Form1 : Form
             dialog.ShowDialog(this);
         });
         menu.Items.Add("Install or Repair Unreal...", null, RepairUnrealClient_Click);
+        menu.Items.Add("Copy Unreal Diagnostics", null, CopyUnrealDiagnostics_Click);
         menu.Items.Add(new ToolStripSeparator());
         var skinMenu = new ToolStripMenuItem("Launcher Skin");
         defaultSkinMenuItem = new ToolStripMenuItem("Default", null, (_, _) => ApplySkin(DefaultSkinName, save: true));
@@ -1340,14 +1341,23 @@ public partial class Form1 : Form
     private async void RepairUnrealClient_Click(object? sender, EventArgs e)
     {
         if (layoutPreviewConfig is not null || preparingUnrealClient) return;
+        UnrealDiagnostics? diagnostics = null;
         try
         {
             var config = ReadFormConfig();
+            diagnostics = UnrealDiagnostics.Begin(UnrealClientLauncher.GetUserDirectory(config.SelectedSlotId), config.Port, repair: true);
+            diagnostics.Write("Checking the signed Unreal download");
             var installed = await PrepareUnrealClientAsync(config.UnrealInstallPath, reinstall: true);
-            if (installed is null || IsDisposed) return;
+            if (installed is null || IsDisposed)
+            {
+                diagnostics.Write("Repair cancelled");
+                return;
+            }
+            diagnostics.Write($"Verified replacement at {installed}");
             SaveControlsToConfig();
             config.UnrealInstallPath = installed;
-            await Task.Run(() => UnrealClientLauncher.PrepareGameData(config, launchCancellation.Token), launchCancellation.Token);
+            await Task.Run(() => UnrealClientLauncher.PrepareGameData(config, launchCancellation.Token, diagnostics.Write), launchCancellation.Token);
+            diagnostics.Write("Repair finished preparing the selected slot");
             if (IsDisposed) return;
             var play = clientChoice.SelectedIndex == 1 ? "Click Play." : "Select Unreal and click Play.";
             MessageBox.Show(this, $"The Unreal client is ready. {play}", LauncherName);
@@ -1355,8 +1365,35 @@ public partial class Form1 : Form
         catch (OperationCanceledException) when (launchCancellation.IsCancellationRequested) { }
         catch (Exception error)
         {
+            diagnostics?.Failure(error);
             if (!IsDisposed)
                 MessageBox.Show(this, error.Message, "Aetherium Play · Unreal repair", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    private async void CopyUnrealDiagnostics_Click(object? sender, EventArgs e)
+    {
+        if (layoutPreviewConfig is not null) return;
+        var menuItem = sender as ToolStripItem;
+        if (menuItem is not null) menuItem.Enabled = false;
+        try
+        {
+            var slot = SelectedSlot();
+            var userDirectory = UnrealClientLauncher.GetUserDirectory(slot.Id);
+            var port = slot.Port;
+            var text = await Task.Run(() => UnrealDiagnostics.BuildReport(userDirectory, port));
+            if (IsDisposed) return;
+            Clipboard.SetText(text);
+            MessageBox.Show(this, "Unreal diagnostics copied. You can paste them into a support message.", LauncherName);
+        }
+        catch (Exception error)
+        {
+            if (!IsDisposed)
+                MessageBox.Show(this, error.Message, "Aetherium Play · Unreal diagnostics", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+        finally
+        {
+            if (menuItem is not null && !IsDisposed) menuItem.Enabled = true;
         }
     }
 
@@ -1385,6 +1422,7 @@ public partial class Form1 : Form
         if (layoutPreviewConfig is not null || (clientChoice.SelectedIndex == 1 && preparingUnrealClient)) return;
         var requestedSlotId = selectedSlotId;
         var slotQueued = false;
+        UnrealDiagnostics? unrealDiagnostics = null;
         try
         {
             if (string.IsNullOrWhiteSpace(usernameTextBox.Text))
@@ -1421,8 +1459,14 @@ public partial class Form1 : Form
 
             if (config.UseUnrealClient)
             {
+                unrealDiagnostics = UnrealDiagnostics.Begin(UnrealClientLauncher.GetUserDirectory(config.SelectedSlotId), config.Port, repair: false);
+                unrealDiagnostics.Write("Checking the selected Unreal installation");
                 var installed = await PrepareUnrealClientAsync(config.UnrealInstallPath, reinstall: false);
-                if (installed is null) return;
+                if (installed is null)
+                {
+                    unrealDiagnostics.Write("Play cancelled");
+                    return;
+                }
                 config.UnrealInstallPath = installed;
                 UnrealClientLauncher.Validate(config);
             }
@@ -1430,7 +1474,7 @@ public partial class Form1 : Form
             SaveControlsToConfig();
 
             var result = await Task.Run(
-                () => config.UseUnrealClient ? UnrealClientLauncher.Start(config, launchCancellation.Token) : ClientLauncher.Start(
+                () => unrealDiagnostics is not null ? UnrealClientLauncher.Start(config, launchCancellation.Token, unrealDiagnostics) : ClientLauncher.Start(
                     config,
                     ClientLauncher.GetRepositoryToolsDirectory(),
                     cancellationToken: launchCancellation.Token),
@@ -1444,6 +1488,7 @@ public partial class Form1 : Form
         }
         catch (Exception ex)
         {
+            unrealDiagnostics?.Failure(ex);
             if (!IsDisposed)
             {
                 MessageBox.Show(this, ex.Message, LauncherName);

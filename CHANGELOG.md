@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.0.52 - 2026-12-04
+
+### Added
+
+- **Tools → Copy Unreal Diagnostics** shares the selected slot and world, which local game files were used, their revisions, and whether the patch cache matches. It includes relevant client update events when the Unreal build records them.
+
+### Fixed
+
+- If Unreal's `portal.dat` opens but is missing startup art, the launcher checks for a local Classic copy containing the record and restores the affected slot when it finds one.
+
 ## 1.0.51 - 2026-12-04
 
 ### Fixed

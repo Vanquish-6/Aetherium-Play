@@ -88,7 +88,8 @@ public static class UnrealClientLauncher
             // Unreal parses the raw command line and expects quotes after the equals sign.
             Arguments = $"-ACDMOnline -ACDMServer={parsed} -ACDMPort={config.Port} -UserDir=\"{userDirectory}\" " +
                 $"-ACDMPortalDat=\"{Path.Combine(dataDirectory, "portal.dat")}\" " +
-                $"-ACDMCellDat=\"{Path.Combine(dataDirectory, "cell.dat")}\"",
+                $"-ACDMCellDat=\"{Path.Combine(dataDirectory, "cell.dat")}\" " +
+                $"-ABSLOG=\"{UnrealDiagnostics.GetClientLogPath(userDirectory, config.Port)}\"",
         };
         // Set only the child's environment. Never place the password in argv,
         // launcher status strings, Unreal's command-line log, or a handoff file.
@@ -97,45 +98,63 @@ public static class UnrealClientLauncher
         return start;
     }
 
-    private static string GetUserDirectory(LaunchConfig config) => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Aetherium", "Unreal", $"Slot{config.SelectedSlotId}");
+    internal static string GetUserDirectory(string slotId) => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Aetherium", "Unreal", $"Slot{slotId}");
 
     private static string GetProjectDirectory(string executable) =>
         Path.GetFullPath(Path.Combine(Path.GetDirectoryName(executable)!, "..", ".."));
 
-    internal static void PrepareGameData(LaunchConfig config, CancellationToken cancellationToken)
+    internal static void PrepareGameData(LaunchConfig config, CancellationToken cancellationToken, Action<string>? report = null)
     {
         config.SyncSelectedSlotToLaunchFields();
         var executable = ResolveExecutable(config.UnrealInstallPath);
         using var installLock = UnrealClientInstaller.LockManagedInstallForLaunch(executable);
-        PrepareGameData(config, GetProjectDirectory(executable), GetUserDirectory(config), cancellationToken);
+        PrepareGameData(config, GetProjectDirectory(executable), GetUserDirectory(config.SelectedSlotId), cancellationToken, report);
     }
 
     private static void PrepareGameData(LaunchConfig config, string projectDirectory, string userDirectory,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, Action<string>? report)
     {
         var dataDirectory = UnrealGameData.GetDirectory(userDirectory, config.Port);
         var classicDirectories = UnrealGameData.FindClassicDirectories(config.InstallPath);
-        UnrealGameData.EnsureReady(dataDirectory, classicDirectories, Path.Combine(projectDirectory, "Data"), cancellationToken);
+        UnrealGameData.EnsureReady(dataDirectory, classicDirectories, Path.Combine(projectDirectory, "Data"), cancellationToken, report);
     }
 
     public static ClientLaunchResult Start(LaunchConfig config, CancellationToken cancellationToken)
     {
+        config.SyncSelectedSlotToLaunchFields();
+        var diagnostics = UnrealDiagnostics.Begin(GetUserDirectory(config.SelectedSlotId), config.Port, repair: false);
+        try { return Start(config, cancellationToken, diagnostics); }
+        catch (Exception error)
+        {
+            diagnostics.Failure(error);
+            throw;
+        }
+    }
+
+    internal static ClientLaunchResult Start(LaunchConfig config, CancellationToken cancellationToken, UnrealDiagnostics diagnostics)
+    {
         Validate(config);
         cancellationToken.ThrowIfCancellationRequested();
+        diagnostics.Write($"Resolving the selected world on port {config.Port}");
         var address = Dns.GetHostAddresses(config.Host).FirstOrDefault(ip => ip.AddressFamily == AddressFamily.InterNetwork)
             ?? throw new InvalidOperationException("Unable to resolve the selected realm.");
-        var userDirectory = GetUserDirectory(config);
+        var userDirectory = GetUserDirectory(config.SelectedSlotId);
         var start = BuildStartInfo(config, address.ToString(), userDirectory);
         using var installLock = UnrealClientInstaller.LockManagedInstallForLaunch(start.FileName);
         var projectDirectory = GetProjectDirectory(start.FileName);
-        PrepareGameData(config, projectDirectory, userDirectory, cancellationToken);
-        cancellationToken.ThrowIfCancellationRequested();
+        diagnostics.Write($"Checking the signed Unreal client in {projectDirectory}");
         Process process;
-        using (UnrealReleaseVerifier.OpenVerifiedExecutable(projectDirectory, start.FileName))
+        using (UnrealReleaseVerifier.OpenVerifiedExecutable(projectDirectory, start.FileName, UnrealReleaseVerifier.PublicKeys, out var version))
         {
+            diagnostics.Write($"Verified Unreal release {version}");
+            PrepareGameData(config, projectDirectory, userDirectory, cancellationToken, diagnostics.Write);
+            cancellationToken.ThrowIfCancellationRequested();
+            diagnostics.Write("Starting Unreal with the selected game data");
             process = Process.Start(start) ?? throw new InvalidOperationException("Unable to start the Unreal client.");
         }
+        diagnostics.Write($"Unreal started (process {process.Id})");
+        diagnostics.TrackExit(process);
         // A direct launch can offer a route back to this exact launcher.
         try
         {

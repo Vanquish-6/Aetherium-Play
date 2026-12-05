@@ -1,14 +1,9 @@
-using System.Buffers.Binary;
-
 namespace AcLegacyLauncher;
 
 internal static class UnrealGameData
 {
-    private const int HeaderOffset = 0x12c;
-    private const int HeaderSize = 32;
-    private const uint HeaderMagic = 0x5442;
-    private const uint InvalidRoot = 0xcdcdcdcdu;
-    private const uint MaxBlockSize = 1024 * 1024;
+    private const string PortalFile = "portal.dat";
+    private const string CellFile = "cell.dat";
 
     internal static string GetDirectory(string userDirectory, int port) => Path.Combine(userDirectory,
         port == AetheriumInstallationConfiguration.RedServerPort ? "Red" : "White", "Data");
@@ -29,44 +24,76 @@ internal static class UnrealGameData
     }
 
     internal static void EnsureReady(string directory, IEnumerable<string> classicDirectories,
-        string packagedDirectory, CancellationToken cancellationToken)
+        string packagedDirectory, CancellationToken cancellationToken, Action<string>? report = null)
     {
+        report?.Invoke($"Preparing slot data in {directory}");
         using var targetLease = SharedDatLaunchGate.AcquireWhenAvailable(directory, cancellationToken);
-        var needed = GameInstallLayout.RequiredDataFiles
-            .Where(name => !HasUsableHeader(Path.Combine(directory, name))).ToArray();
-        if (needed.Length == 0) return;
+        var portalPath = Path.Combine(directory, PortalFile);
+        var cellPath = Path.Combine(directory, CellFile);
+        var portal = UnrealDatProbe.Inspect(portalPath, findIntroArt: true);
+        var cell = UnrealDatProbe.Inspect(cellPath);
+        var portalPatch = UnrealDatProbe.InspectPatch(portalPath, findIntroArt: portal.HasIntroArt == false);
+        report?.Invoke($"Slot {PortalFile}  {portal.Describe()}");
+        report?.Invoke($"Slot {CellFile}  {cell.Describe()}");
+        report?.Invoke($"Slot portal patch  {portalPatch.Describe()}");
+        report?.Invoke($"Slot cell patch  {UnrealDatProbe.InspectPatch(cellPath).Describe()}");
+
+        var needed = new List<string>();
+        if (!portal.IsReadable) needed.Add(PortalFile);
+        if (!cell.IsReadable) needed.Add(CellFile);
+        var introArtMissing = portal.HasIntroArt == false && portalPatch.HasIntroArt != true;
+        if (needed.Count == 0 && !introArtMissing)
+        {
+            report?.Invoke("Using the existing slot data");
+            return;
+        }
 
         var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
             Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory)),
         };
-        foreach (var candidate in classicDirectories)
+        var candidates = classicDirectories.Select(path => new Seed(path, true)).Append(new Seed(packagedDirectory, false));
+        Seed? fallback = null;
+        foreach (var candidate in candidates)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (!Directory.Exists(candidate)) continue;
-            var classic = Path.TrimEndingDirectorySeparator(Path.GetFullPath(candidate));
-            if (!visited.Add(classic)) continue;
-
-            // Classic can promote a pair while Unreal starts. Read it under the same seed lease.
-            using var sourceLease = SharedDatLaunchGate.AcquireWhenAvailable(classic, cancellationToken);
-            try
+            if (!Directory.Exists(candidate.Directory))
             {
-                ClientDatWorkspace.RecoverPendingSeedPromotion(classic);
-                if (!HasUsablePair(classic)) continue;
-            }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
-            {
+                report?.Invoke($"{candidate.Label} source missing  {candidate.Directory}");
                 continue;
             }
 
-            CopyNeededFiles(classic, directory, needed, cancellationToken);
+            var seed = candidate with { Directory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(candidate.Directory)) };
+            if (!visited.Add(seed.Directory)) continue;
+            // Classic can promote a pair while Unreal starts. Read it under the same seed lease.
+            using var sourceLease = seed.Acquire(cancellationToken);
+            if (!TryInspectSeed(seed, report, out var seedHasIntroArt)) continue;
+            if ((!portal.IsReadable || introArtMissing) && !seedHasIntroArt)
+            {
+                fallback ??= seed;
+                report?.Invoke($"Checking other sources for IntroUI record 0x{UnrealDatProbe.IntroArtId:X8}");
+                continue;
+            }
+
+            if (introArtMissing) needed.Insert(0, PortalFile);
+            PublishFiles(seed, directory, needed, cancellationToken, report);
             return;
         }
 
-        if (HasUsablePair(packagedDirectory))
+        if (needed.Count == 0)
         {
-            CopyNeededFiles(packagedDirectory, directory, needed, cancellationToken);
+            report?.Invoke($"IntroUI record 0x{UnrealDatProbe.IntroArtId:X8} was absent from the local sources. Keeping the slot data for the game update.");
             return;
+        }
+        if (fallback is { } usable)
+        {
+            using var sourceLease = usable.Acquire(cancellationToken);
+            if (TryInspectSeed(usable, report, out _))
+            {
+                report?.Invoke($"Preparing base files for the game update. IntroUI record 0x{UnrealDatProbe.IntroArtId:X8} was absent from the local sources.");
+                PublishFiles(usable, directory, needed, cancellationToken, report);
+                return;
+            }
         }
 
         throw new FileNotFoundException("Unreal needs readable portal.dat and cell.dat. " +
@@ -74,45 +101,45 @@ internal static class UnrealGameData
             "Aetherium Play Setup can install the Classic files if they are missing.");
     }
 
-    private static bool HasUsablePair(string directory) =>
-        GameInstallLayout.RequiredDataFiles.All(name => HasUsableHeader(Path.Combine(directory, name)));
-
-    private static bool HasUsableHeader(string path)
+    private static bool TryInspectSeed(Seed seed, Action<string>? report, out bool hasIntroArt)
     {
+        hasIntroArt = false;
+        report?.Invoke($"Inspecting {seed.Label} source  {seed.Directory}");
         try
         {
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            return HasUsableHeader(stream);
+            if (seed.IsClassic) ClientDatWorkspace.RecoverPendingSeedPromotion(seed.Directory);
         }
-        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException or EndOfStreamException)
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
         {
+            report?.Invoke($"Classic seed recovery failed ({error.GetType().Name}, 0x{error.HResult:X8})");
             return false;
         }
+
+        var portal = UnrealDatProbe.Inspect(Path.Combine(seed.Directory, PortalFile), findIntroArt: true);
+        var cell = UnrealDatProbe.Inspect(Path.Combine(seed.Directory, CellFile));
+        report?.Invoke($"{seed.Label} {PortalFile}  {portal.Describe()}");
+        report?.Invoke($"{seed.Label} {CellFile}  {cell.Describe()}");
+        hasIntroArt = portal.HasIntroArt == true;
+        return portal.IsReadable && cell.IsReadable;
     }
 
-    private static bool HasUsableHeader(FileStream stream)
+    private readonly record struct Seed(string Directory, bool IsClassic)
     {
-        if (stream.Length < HeaderOffset + HeaderSize) return false;
-        Span<byte> header = stackalloc byte[HeaderSize];
-        stream.Position = HeaderOffset;
-        stream.ReadExactly(header);
-        var magic = BinaryPrimitives.ReadUInt32LittleEndian(header);
-        var blockSize = BinaryPrimitives.ReadUInt32LittleEndian(header[4..]);
-        var logicalSize = BinaryPrimitives.ReadUInt32LittleEndian(header[8..]);
-        var root = BinaryPrimitives.ReadUInt32LittleEndian(header[28..]);
-        return magic == HeaderMagic && blockSize is > sizeof(uint) and <= MaxBlockSize &&
-               (blockSize & (blockSize - 1)) == 0 && logicalSize >= HeaderOffset + HeaderSize &&
-               logicalSize <= stream.Length && root is not (0 or InvalidRoot) && root <= logicalSize - sizeof(uint);
+        internal string Label => IsClassic ? "Classic" : "Packaged Unreal";
+
+        internal SharedDatLaunchLease? Acquire(CancellationToken cancellationToken) =>
+            IsClassic ? SharedDatLaunchGate.AcquireWhenAvailable(Directory, cancellationToken) : null;
     }
 
-    private static void CopyNeededFiles(string sourceDirectory, string directory, IEnumerable<string> needed,
-        CancellationToken cancellationToken)
+    private static void PublishFiles(Seed seed, string directory, IEnumerable<string> needed,
+        CancellationToken cancellationToken, Action<string>? report)
     {
+        report?.Invoke($"Selected {seed.Label} source  {seed.Directory}");
         Directory.CreateDirectory(directory);
         foreach (var name in needed)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var sourcePath = Path.Combine(sourceDirectory, name);
+            var sourcePath = Path.Combine(seed.Directory, name);
             var target = Path.Combine(directory, name);
             var pending = target + ".seed-" + Guid.NewGuid().ToString("N");
             try
@@ -120,8 +147,8 @@ internal static class UnrealGameData
                 using (var source = new FileStream(sourcePath, FileMode.Open, FileAccess.Read, FileShare.Read))
                 using (var output = new FileStream(pending, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 {
-                    if (!HasUsableHeader(source))
-                        throw new InvalidDataException($"The game data source changed while preparing {name}.");
+                    var header = UnrealDatProbe.ReadHeader(source);
+                    report?.Invoke($"Copying {name}  {source.Length} bytes, revision {header.Iteration}");
                     source.Position = 0;
                     source.CopyToAsync(output, 1024 * 1024, cancellationToken).GetAwaiter().GetResult();
                     output.Flush(flushToDisk: true);
@@ -130,8 +157,13 @@ internal static class UnrealGameData
 
                 // This patch cache belongs to the old base file. Archive it so Unreal can rebuild it.
                 var sidecar = Path.ChangeExtension(target, ".clidat");
-                if (File.Exists(sidecar)) File.Move(sidecar, sidecar + ".backup-" + Guid.NewGuid().ToString("N"));
+                if (File.Exists(sidecar))
+                {
+                    File.Move(sidecar, sidecar + ".backup-" + Guid.NewGuid().ToString("N"));
+                    report?.Invoke($"Archived the previous patch cache for {name}");
+                }
                 File.Move(pending, target, overwrite: true);
+                report?.Invoke($"Prepared {name} from {seed.Label} data");
             }
             finally
             {

@@ -55,6 +55,8 @@ if (args.Length == 0 || proveUnrealLaunch)
         True(start.Arguments.Contains($"-ACDMPortalDat=\"{Path.Combine(redData, "portal.dat")}\"", StringComparison.Ordinal) &&
              start.Arguments.Contains($"-ACDMCellDat=\"{Path.Combine(redData, "cell.dat")}\"", StringComparison.Ordinal),
             "Unreal receives both full DAT paths with quotes placed after each equals sign");
+        True(start.Arguments.Contains($"-ABSLOG=\"{UnrealDiagnostics.GetClientLogPath(userDirectory, 9100)}\"", StringComparison.Ordinal),
+            "Unreal's runtime log uses the selected slot and realm");
         True(!start.Arguments.Contains("synthetic-password", StringComparison.Ordinal), "password is absent from command-line logs");
         Equal("fixture-account", start.Environment["ACDM_ACCOUNT"] ?? "", "selected account reaches only the child");
         Equal("synthetic-password", start.Environment["ACDM_PASSWORD"] ?? "", "selected password reaches only the child");
@@ -110,7 +112,53 @@ if (args.Length == 0 || proveUnrealLaunch)
         True(File.ReadAllBytes(Path.Combine(whiteData, "cell.dat")).SequenceEqual(CreateFixtureDat(9)),
             "Unreal uses packaged game data when the Classic install is unavailable");
 
-        Console.WriteLine("Unreal launch handoff: PASS (quoted profile paths, realm isolation, Classic data discovery, damaged data repair, and account isolation)");
+        var old = Path.Combine(proofRoot, "Classic Without Startup Art");
+        Directory.CreateDirectory(old);
+        File.WriteAllBytes(Path.Combine(old, "portal.dat"), CreateFixtureDat(13, introArt: false));
+        File.WriteAllBytes(Path.Combine(old, "cell.dat"), CreateFixtureDat(13));
+        var missingIntro = CreateFixtureDat(15, introArt: false);
+        File.WriteAllBytes(portal, missingIntro);
+        var diagnostics = UnrealDiagnostics.Begin(userDirectory, 9100, repair: false);
+        diagnostics.Write(@"Checked C:\Users\Private Player\Games\Classic");
+        UnrealGameData.EnsureReady(redData, [old, classic], packaged, CancellationToken.None, diagnostics.Write);
+        True(File.ReadAllBytes(portal).SequenceEqual(classicDat),
+            "a readable portal missing the startup record is repaired from the matching source");
+        True(File.ReadAllBytes(cell).SequenceEqual(classicDat), "a portal content repair keeps the usable cell file");
+
+        File.WriteAllBytes(portal, missingIntro);
+        var patch = new byte[45];
+        BinaryPrimitives.WriteUInt32LittleEndian(patch, 0x4c434341);
+        BinaryPrimitives.WriteUInt32LittleEndian(patch.AsSpan(4), 2);
+        BinaryPrimitives.WriteUInt32LittleEndian(patch.AsSpan(8), 6020);
+        BinaryPrimitives.WriteUInt32LittleEndian(patch.AsSpan(12), 1);
+        SHA1.HashData(missingIntro).CopyTo(patch, 16);
+        BinaryPrimitives.WriteUInt32LittleEndian(patch.AsSpan(36), UnrealDatProbe.IntroArtId);
+        BinaryPrimitives.WriteUInt32LittleEndian(patch.AsSpan(40), 1);
+        File.WriteAllBytes(healthyPatch, patch);
+        UnrealGameData.EnsureReady(redData, [classic], packaged, CancellationToken.None, diagnostics.Write);
+        True(File.ReadAllBytes(portal).SequenceEqual(missingIntro) && File.Exists(healthyPatch),
+            "the launcher keeps a valid client patch that supplies the startup record");
+
+        var clientLog = UnrealDiagnostics.GetClientLogPath(userDirectory, 9100);
+        File.WriteAllLines(clientLog,
+        [
+            "LogInit: Command Line: private-account test-secret",
+            "LogACDMRuntime: Display: CLIDAT Update_Control start: portal iter 6020 records 10 bytes 4096",
+        ]);
+        var report = UnrealDiagnostics.BuildReport(userDirectory, 9100);
+        True(report.Contains("Selected Classic source", StringComparison.Ordinal) &&
+             report.Contains("IntroUI record 0x06001924 present", StringComparison.Ordinal) &&
+             report.Contains("CLIDAT Update_Control start", StringComparison.Ordinal),
+            "the player can share the selected seed, startup record status, and patch trace");
+        True(!report.Contains("Private Player", StringComparison.Ordinal) && !report.Contains("test-secret", StringComparison.Ordinal),
+            "the report omits Windows usernames and raw process command lines");
+
+        File.WriteAllBytes(portal, classicDat);
+        var changedBaselineReport = UnrealDiagnostics.BuildReport(userDirectory, 9100);
+        True(changedBaselineReport.Contains("client patch belongs to a different base DAT", StringComparison.Ordinal),
+            "diagnostics show a mismatched patch even when the base already has the startup record");
+
+        Console.WriteLine("Unreal launch handoff: PASS (quoted profile paths, realm isolation, data recovery, and shareable diagnostics)");
         if (proveUnrealLaunch) return 0;
     }
     finally
@@ -120,14 +168,23 @@ if (args.Length == 0 || proveUnrealLaunch)
     }
 }
 
-static byte[] CreateFixtureDat(byte marker)
+static byte[] CreateFixtureDat(byte marker, bool introArt = true)
 {
-    var bytes = new byte[2048];
+    var bytes = new byte[4096];
     const int headerOffset = 0x12c;
     BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(headerOffset), 0x5442);
     BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(headerOffset + 4), 1024);
     BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(headerOffset + 8), (uint)bytes.Length);
+    BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(headerOffset + 12), 6013);
     BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(headerOffset + 28), 1024);
+    if (introArt)
+    {
+        const int rootEntries = 1024 + 4 + 62 * 4;
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(rootEntries), 1);
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(rootEntries + 4), UnrealDatProbe.IntroArtId);
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(rootEntries + 8), 2048);
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(rootEntries + 12), 1);
+    }
     bytes[^1] = marker;
     return bytes;
 }
