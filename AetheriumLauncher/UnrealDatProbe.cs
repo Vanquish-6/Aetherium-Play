@@ -158,7 +158,12 @@ internal static class UnrealDatProbe
             if (version == 2) stream.ReadExactly(baseline);
             if (count > (stream.Length - stream.Position) / (2 * sizeof(uint)))
                 throw new InvalidDataException("client patch has an invalid record count");
-            bool? contains = findIntroArt ? PatchContainsIntroArt(stream, count) : null;
+            bool? contains = null;
+            if (verifyBaseline || findIntroArt)
+            {
+                var hasIntroArt = ValidatePatchRecords(stream, count);
+                if (findIntroArt) contains = hasIntroArt;
+            }
             if (version == 2 && (verifyBaseline || contains == true))
             {
                 if (!File.Exists(datPath)) return new(length, iteration, null, "client patch has no base DAT to check");
@@ -182,17 +187,21 @@ internal static class UnrealDatProbe
         }
     }
 
-    private static bool PatchContainsIntroArt(FileStream stream, uint count)
+    private static bool ValidatePatchRecords(FileStream stream, uint count)
     {
         Span<byte> entry = stackalloc byte[2 * sizeof(uint)];
+        var seen = new HashSet<uint>();
         bool contains = false;
         for (uint index = 0; index < count; index++)
         {
             stream.ReadExactly(entry);
+            var recordId = ReadWord(entry);
             var size = ReadWord(entry[4..]);
+            if (recordId == 0 || !seen.Add(recordId))
+                throw new InvalidDataException($"client patch has an invalid or duplicate record ID 0x{recordId:X8}");
             if (size > stream.Length - stream.Position)
-                throw new InvalidDataException("client patch record extends past the end of the file");
-            if (ReadWord(entry) == IntroArtId && size != 0) contains = true;
+                throw new InvalidDataException($"client patch record 0x{recordId:X8} extends past the end of the file");
+            if (recordId == IntroArtId && size != 0) contains = true;
             stream.Position += size;
         }
         if (stream.Position != stream.Length)

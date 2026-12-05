@@ -159,6 +159,17 @@ if (args.Length == 0 || proveUnrealLaunch)
         True(!UnrealDiagnostics.BuildReport(userDirectory, 9000).Contains("0x1234FFFF", StringComparison.Ordinal),
             "Red world-entry records stay out of the White report");
 
+        var cellDat = Path.Combine(redData, "cell.dat");
+        var cellPatch = Path.ChangeExtension(cellDat, ".clidat");
+        var truncatedCellPatch = patch[..^1];
+        BinaryPrimitives.WriteUInt32LittleEndian(truncatedCellPatch.AsSpan(8), 6026);
+        SHA1.HashData(File.ReadAllBytes(cellDat)).CopyTo(truncatedCellPatch, 16);
+        BinaryPrimitives.WriteUInt32LittleEndian(truncatedCellPatch.AsSpan(36), 0x1234FFFF);
+        File.WriteAllBytes(cellPatch, truncatedCellPatch);
+        True(UnrealDiagnostics.BuildReport(userDirectory, 9100).Contains(
+                "cell patch  client patch record 0x1234FFFF extends past the end of the file", StringComparison.Ordinal),
+            "diagnostics catch a truncated cell patch payload even when its base binding matches");
+
         File.WriteAllBytes(portal, classicDat);
         var changedBaselineReport = UnrealDiagnostics.BuildReport(userDirectory, 9100);
         True(changedBaselineReport.Contains("client patch belongs to a different base DAT", StringComparison.Ordinal),

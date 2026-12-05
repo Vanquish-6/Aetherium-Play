@@ -3,6 +3,7 @@
 ## Unreleased
 
 - **Copy Unreal Diagnostics** includes the client's world-entry trace when available. It shows spawn placement, destination terrain progress, and DAT records that failed to load.
+- Unreal diagnostics check every saved portal and cell patch record before reporting the patch as readable.
 - The updated Unreal client names the stage that timed out during character entry.
 
 ## 1.0.52 - 2026-12-04
