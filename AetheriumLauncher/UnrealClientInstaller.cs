@@ -18,6 +18,7 @@ internal static class UnrealClientInstaller
     internal const long MaximumPackageBytes = 8L * 1024 * 1024 * 1024;
     private const string Product = "acdm-unreal-download";
     private const int DownloadAttempts = 3;
+    private const string AlternateInstallSuffix = ".release-";
     private static readonly TimeSpan DownloadReadTimeout = TimeSpan.FromSeconds(60);
     private static readonly HashSet<string> DownloadHosts =
         new(StringComparer.OrdinalIgnoreCase) { "aetherium.ac", "downloads.aetherium.ac" };
@@ -64,40 +65,42 @@ internal static class UnrealClientInstaller
             MessageBoxIcon.Information, MessageBoxDefaultButton.Button2);
         if (answer != DialogResult.Yes) return null;
 
+        string? installed = null;
         using var form = new DownloadProgressForm("Installing the Unreal client", async (progress, token) =>
         {
             using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(token, cancellationToken);
-            await RunInstallAsync(catalog, progress, cancellation.Token);
+            installed = await RunInstallAsync(catalog, progress, cancellation.Token);
         }, describeFailure: _ => null);
         form.ShowDialog(owner);
         cancellationToken.ThrowIfCancellationRequested();
         if (form.ExitCode == 2) return null;
         if (form.ExitCode != 0)
             throw form.Failure ?? new InvalidOperationException("The Unreal client install did not finish.");
-        return DefaultInstallDirectory;
+        return installed;
     }
 
     internal static Task InstallFromSetupAsync(
         UnrealDownloadCatalog catalog, IProgress<double> progress, CancellationToken cancellationToken) =>
         RunInstallAsync(catalog, progress, cancellationToken, skipIfCurrent: true);
 
-    private static Task RunInstallAsync(
+    private static Task<string> RunInstallAsync(
         UnrealDownloadCatalog catalog, IProgress<double> progress, CancellationToken cancellationToken,
         bool skipIfCurrent = false) => Task.Run(async () =>
     {
         if (skipIfCurrent)
         {
             RestoreInterruptedInstall();
-            if (FindVerifiedInstall(null, catalog.Version, cancellationToken) is not null)
+            if (FindVerifiedInstall(null, catalog.Version, cancellationToken) is { } current)
             {
                 progress.Report(100);
-                return;
+                return current;
             }
         }
         using var http = CreateHttp();
-        await InstallAsync(catalog, DefaultInstallDirectory, http, UnrealReleaseVerifier.PublicKeys, progress, cancellationToken);
-        try { File.WriteAllText(Path.Combine(AppContext.BaseDirectory, "unreal.install.path"), DefaultInstallDirectory); }
+        var installed = await InstallAsync(catalog, DefaultInstallDirectory, http, UnrealReleaseVerifier.PublicKeys, progress, cancellationToken);
+        try { File.WriteAllText(Path.Combine(AppContext.BaseDirectory, "unreal.install.path"), installed); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+        return installed;
     }, cancellationToken);
 
     internal static async Task<UnrealDownloadCatalog> FetchCatalogAsync(CancellationToken cancellationToken)
@@ -151,7 +154,7 @@ internal static class UnrealClientInstaller
         return null;
     }
 
-    internal static async Task InstallAsync(
+    internal static async Task<string> InstallAsync(
         UnrealDownloadCatalog catalog, string destination, HttpClient http, IReadOnlyDictionary<string, string> publicKeys,
         IProgress<double> progress, CancellationToken cancellationToken)
     {
@@ -184,31 +187,60 @@ internal static class UnrealClientInstaller
                 throw new InvalidDataException("The downloaded Unreal client version does not match the signed catalog.");
 
             cancellationToken.ThrowIfCancellationRequested();
-            if (Directory.Exists(destination))
-            {
-                UnrealClientLauncher.RequireClosedForInstall();
-                if (Directory.Exists(backup))
-                    Directory.Delete(backup, recursive: true);
-                Directory.Move(destination, backup);
-            }
-            try
-            {
-                Directory.Move(staging, destination);
-            }
-            catch
-            {
-                RestoreBackup(destination, backup);
-                throw;
-            }
-            TryDeleteDirectory(backup);
+            var installed = ActivateVerifiedInstall(staging, destination, backup);
             TryDeleteFile(packagePath);
             progress.Report(100);
+            return installed;
         }
         finally
         {
             TryDeleteDirectory(staging);
         }
     }
+
+    private static string ActivateVerifiedInstall(string staging, string destination, string backup)
+    {
+        if (Directory.Exists(destination))
+        {
+            UnrealClientLauncher.RequireClosedForInstall();
+            try
+            {
+                if (Directory.Exists(backup))
+                    Directory.Delete(backup, recursive: true);
+                Directory.Move(destination, backup);
+            }
+            catch (Exception error) when (IsBlockedMove(error) && Directory.Exists(destination))
+            {
+                // An open file in the old installation can block renaming its directory.
+                var alternate = destination + AlternateInstallSuffix + Guid.NewGuid().ToString("N");
+                try
+                {
+                    Directory.Move(staging, alternate);
+                    return alternate;
+                }
+                catch (Exception alternateError) when (IsBlockedMove(alternateError))
+                {
+                    throw new IOException("Windows is blocking the Unreal install folder. Close any apps using it and retry. " +
+                        "Aetherium Play will reuse the downloaded update.", alternateError);
+                }
+            }
+        }
+
+        try
+        {
+            Directory.Move(staging, destination);
+        }
+        catch
+        {
+            RestoreBackup(destination, backup);
+            throw;
+        }
+        TryDeleteDirectory(backup);
+        return destination;
+    }
+
+    private static bool IsBlockedMove(Exception error) =>
+        error is UnauthorizedAccessException || (error is IOException && (error.HResult & 0xffff) is 5 or 32 or 33);
 
     private static async Task DownloadPackageAsync(
         HttpClient http, UnrealDownloadCatalog catalog, string packagePath, IProgress<double> progress,
@@ -374,10 +406,41 @@ internal static class UnrealClientInstaller
                 $"({FormatSize(available)} available). Free up space and run Repair Unreal again.");
     }
 
+    internal static string[] FindAlternateInstallDirectories(string managed)
+    {
+        var prefix = Path.GetFileName(managed) + AlternateInstallSuffix;
+        try
+        {
+            return Directory.GetDirectories(Path.GetDirectoryName(managed)!, prefix + "*")
+                .Where(path => IsAlternateInstallName(Path.GetFileName(path), prefix))
+                .OrderByDescending(Directory.GetLastWriteTimeUtc)
+                .ToArray();
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return [];
+        }
+    }
+
+    private static bool IsAlternateInstallName(string name, string prefix) =>
+        name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) &&
+        Guid.TryParseExact(name.AsSpan(prefix.Length), "N", out _);
+
     internal static FileStream? LockManagedInstallForLaunch(string executable)
     {
         var managed = DefaultInstallDirectory;
-        return Path.GetFullPath(executable).StartsWith(managed + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
+        var path = Path.GetFullPath(executable);
+        var parent = Path.GetDirectoryName(managed)! + Path.DirectorySeparatorChar;
+        if (!path.StartsWith(parent, StringComparison.OrdinalIgnoreCase))
+            return null;
+        var relative = path[parent.Length..];
+        var separator = relative.IndexOf(Path.DirectorySeparatorChar);
+        if (separator < 0)
+            return null;
+        var name = relative[..separator];
+        var managedName = Path.GetFileName(managed);
+        return name.Equals(managedName, StringComparison.OrdinalIgnoreCase) ||
+            IsAlternateInstallName(name, managedName + AlternateInstallSuffix)
             ? OpenInstallLock(managed, forInstall: false) : null;
     }
 

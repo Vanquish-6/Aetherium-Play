@@ -18,7 +18,9 @@ public static class UnrealClientLauncher
         try { if (File.Exists(marker)) candidates.Add(File.ReadAllText(marker).Trim()); }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
-        candidates.Add(UnrealClientInstaller.DefaultInstallDirectory);
+        var managed = UnrealClientInstaller.DefaultInstallDirectory;
+        candidates.Add(managed);
+        candidates.AddRange(UnrealClientInstaller.FindAlternateInstallDirectories(managed));
         candidates.Add(@"C:\ACDM-Unreal\Windows");
         candidates.Add(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory,"..","Windows")));
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);

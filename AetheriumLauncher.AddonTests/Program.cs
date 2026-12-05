@@ -218,6 +218,22 @@ internal sealed class AddonTests
         Check(File.ReadAllText(installedContent) == "fixed Unreal content" && !File.Exists(part),
             "a server that ignores ranges can still provide a verified full install");
 
+        if (OperatingSystem.IsWindows())
+        {
+            File.WriteAllText(installedContent, "content from the existing Unreal install");
+            using var lockOnOldFile = File.Open(installedContent, FileMode.Open, FileAccess.Read, FileShare.Read);
+            using var verifiedDownload = new HttpClient(new UnrealTransport(_ => Reply(HttpStatusCode.OK, archive)));
+            var alternate = await UnrealClientInstaller.InstallAsync(catalog, install, verifiedDownload, trusted,
+                progress, CancellationToken.None);
+            Check(alternate != install && File.ReadAllText(Path.Combine(alternate, contentFile)) == "fixed Unreal content",
+                "a blocked Unreal directory promotes the fully verified update alongside the existing install");
+            Check(File.ReadAllText(installedContent) == "content from the existing Unreal install" &&
+                !Directory.Exists(install + ".previous") && !Directory.Exists(install + ".incoming") && !File.Exists(part),
+                "a successful alternate install keeps the old client and clears the staging download");
+            Check(UnrealClientInstaller.FindAlternateInstallDirectories(install).SequenceEqual([alternate]),
+                "the launcher can discover the alternate Unreal install on its next check");
+        }
+
         static HttpResponseMessage Reply(HttpStatusCode status, byte[] body) =>
             new(status) { Content = new ByteArrayContent(body) };
     }
