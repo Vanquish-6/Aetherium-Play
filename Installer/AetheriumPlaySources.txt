@@ -20,7 +20,8 @@ Archive: 2004-09-01 (278717kb).7z
 Size:    242,270,845 bytes
 SHA-256: 50A6B74A706989B1E8B06936419BB87D05A1E4D9D1D6417C10CA1FA0F60E89EF
 
-The archive must contain:
+The community source can also supply the original installer directly.
+Setup checks the installer against the same size and hash in either case.
 
 File:    ac1install.exe
 Size:    285,405,384 bytes
