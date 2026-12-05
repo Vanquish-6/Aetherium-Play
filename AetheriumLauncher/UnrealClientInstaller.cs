@@ -17,6 +17,7 @@ internal static class UnrealClientInstaller
     internal const string CatalogUrl = "https://aetherium.ac/downloads/unreal/unreal-download.json";
     internal const long MaximumPackageBytes = 8L * 1024 * 1024 * 1024;
     private const string Product = "acdm-unreal-download";
+    private const string ActiveInstallFileName = "active-install.txt";
     private const int DownloadAttempts = 3;
     private static readonly TimeSpan DownloadReadTimeout = TimeSpan.FromSeconds(60);
     private static readonly HashSet<string> DownloadHosts =
@@ -33,7 +34,8 @@ internal static class UnrealClientInstaller
         "AetheriumPlay", "Unreal", "Windows");
 
     internal static async Task<string?> EnsureReadyAsync(
-        IWin32Window owner, string? preferred, CancellationToken cancellationToken, bool reinstall = false)
+        IWin32Window owner, string? preferred, CancellationToken cancellationToken, bool reinstall = false,
+        Action<string>? report = null)
     {
         RestoreInterruptedInstall();
         UnrealDownloadCatalog catalog;
@@ -64,40 +66,43 @@ internal static class UnrealClientInstaller
             MessageBoxIcon.Information, MessageBoxDefaultButton.Button2);
         if (answer != DialogResult.Yes) return null;
 
+        string? installedDirectory = null;
         using var form = new DownloadProgressForm("Installing the Unreal client", async (progress, token) =>
         {
             using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(token, cancellationToken);
-            await RunInstallAsync(catalog, progress, cancellation.Token);
+            installedDirectory = await RunInstallAsync(catalog, progress, cancellation.Token, report: report);
         }, describeFailure: _ => null);
         form.ShowDialog(owner);
         cancellationToken.ThrowIfCancellationRequested();
         if (form.ExitCode == 2) return null;
         if (form.ExitCode != 0)
             throw form.Failure ?? new InvalidOperationException("The Unreal client install did not finish.");
-        return DefaultInstallDirectory;
+        return installedDirectory;
     }
 
     internal static Task InstallFromSetupAsync(
         UnrealDownloadCatalog catalog, IProgress<double> progress, CancellationToken cancellationToken) =>
         RunInstallAsync(catalog, progress, cancellationToken, skipIfCurrent: true);
 
-    private static Task RunInstallAsync(
+    private static Task<string> RunInstallAsync(
         UnrealDownloadCatalog catalog, IProgress<double> progress, CancellationToken cancellationToken,
-        bool skipIfCurrent = false) => Task.Run(async () =>
+        bool skipIfCurrent = false, Action<string>? report = null) => Task.Run(async () =>
     {
         if (skipIfCurrent)
         {
             RestoreInterruptedInstall();
-            if (FindVerifiedInstall(null, catalog.Version, cancellationToken) is not null)
+            if (FindVerifiedInstall(null, catalog.Version, cancellationToken) is { } current)
             {
                 progress.Report(100);
-                return;
+                return current;
             }
         }
         using var http = CreateHttp();
-        await InstallAsync(catalog, DefaultInstallDirectory, http, UnrealReleaseVerifier.PublicKeys, progress, cancellationToken);
-        try { File.WriteAllText(Path.Combine(AppContext.BaseDirectory, "unreal.install.path"), DefaultInstallDirectory); }
+        var installed = await InstallAsync(catalog, DefaultInstallDirectory, http,
+            UnrealReleaseVerifier.PublicKeys, progress, cancellationToken, report);
+        try { File.WriteAllText(Path.Combine(AppContext.BaseDirectory, "unreal.install.path"), installed); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+        return installed;
     }, cancellationToken);
 
     internal static async Task<UnrealDownloadCatalog> FetchCatalogAsync(CancellationToken cancellationToken)
@@ -151,20 +156,20 @@ internal static class UnrealClientInstaller
         return null;
     }
 
-    internal static async Task InstallAsync(
+    internal static async Task<string> InstallAsync(
         UnrealDownloadCatalog catalog, string destination, HttpClient http, IReadOnlyDictionary<string, string> publicKeys,
-        IProgress<double> progress, CancellationToken cancellationToken)
+        IProgress<double> progress, CancellationToken cancellationToken, Action<string>? report = null)
     {
         destination = Path.TrimEndingDirectorySeparator(Path.GetFullPath(destination));
         if (Path.GetPathRoot(destination) == destination)
             throw new ArgumentException("The Unreal install must use a dedicated folder.", nameof(destination));
 
         using var installLock = OpenInstallLock(destination, forInstall: true);
-        var backup = destination + ".previous";
-        var staging = destination + ".incoming";
-        RestoreBackup(destination, backup);
-        if (Directory.Exists(destination)) UnrealClientLauncher.RequireClosedForInstall();
-        if (Directory.Exists(staging)) Directory.Delete(staging, recursive: true);
+        var recovery = destination + ".recovery";
+        var staging = destination + ".incoming-" + Guid.NewGuid().ToString("N");
+        RestoreBackup(destination, report);
+        if (Directory.Exists(destination) || Directory.Exists(recovery)) UnrealClientLauncher.RequireClosedForInstall();
+        TryDeleteDirectory(destination + ".incoming");
 
         var downloadDirectory = Path.Combine(Path.GetDirectoryName(destination)!, "Downloads");
         Directory.CreateDirectory(downloadDirectory);
@@ -178,37 +183,64 @@ internal static class UnrealClientInstaller
 
         try
         {
+            report?.Invoke($"Preparing Unreal release {catalog.Version}");
             await DownloadPackageAsync(http, catalog, packagePath, progress, cancellationToken);
             await VerifyAndExtractAsync(catalog, packagePath, staging, progress, cancellationToken);
             if (ReadVerifiedVersion(staging, publicKeys) != catalog.Version)
                 throw new InvalidDataException("The downloaded Unreal client version does not match the signed catalog.");
 
             cancellationToken.ThrowIfCancellationRequested();
-            if (Directory.Exists(destination))
-            {
-                UnrealClientLauncher.RequireClosedForInstall();
-                if (Directory.Exists(backup))
-                    Directory.Delete(backup, recursive: true);
-                Directory.Move(destination, backup);
-            }
+            if (Directory.Exists(destination) || Directory.Exists(recovery)) UnrealClientLauncher.RequireClosedForInstall();
+            var installed = destination;
             try
             {
-                Directory.Move(staging, destination);
+                PromoteVerifiedInstall(staging, destination, report);
             }
-            catch
+            catch (Exception error) when (IsInstallPathBlocked(error))
             {
-                RestoreBackup(destination, backup);
-                throw;
+                report?.Invoke($"Windows blocked activation at {destination} (0x{error.HResult:X8}). Trying the recovery folder.");
+                installed = recovery;
+                try { PromoteVerifiedInstall(staging, recovery, report); }
+                catch (Exception recoveryError) when (IsInstallPathBlocked(recoveryError))
+                {
+                    throw new IOException(
+                        "Windows blocked both Unreal install folders. Close Unreal and any File Explorer windows open to " +
+                        "the install folders, then try again. Aetherium Play kept the verified download.",
+                        recoveryError);
+                }
             }
-            TryDeleteDirectory(backup);
+            SaveActiveInstall(destination, installed, report);
+            report?.Invoke($"Activated verified Unreal release {catalog.Version} at {installed}");
             TryDeleteFile(packagePath);
             progress.Report(100);
+            return installed;
         }
         finally
         {
             TryDeleteDirectory(staging);
         }
     }
+
+    private static void PromoteVerifiedInstall(string staging, string destination, Action<string>? report)
+    {
+        var backup = destination + ".previous";
+        if (Directory.Exists(destination))
+        {
+            if (Directory.Exists(backup)) Directory.Delete(backup, recursive: true);
+            Directory.Move(destination, backup);
+        }
+        try { Directory.Move(staging, destination); }
+        catch
+        {
+            RestoreBackup(destination, report);
+            throw;
+        }
+        TryDeleteDirectory(backup);
+    }
+
+    private static bool IsInstallPathBlocked(Exception error) =>
+        error is UnauthorizedAccessException || error is IOException
+            && (error.HResult & 0xffff) is 5 or 32 or 33 or 80 or 183;
 
     private static async Task DownloadPackageAsync(
         HttpClient http, UnrealDownloadCatalog catalog, string packagePath, IProgress<double> progress,
@@ -376,9 +408,39 @@ internal static class UnrealClientInstaller
 
     internal static FileStream? LockManagedInstallForLaunch(string executable)
     {
-        var managed = DefaultInstallDirectory;
-        return Path.GetFullPath(executable).StartsWith(managed + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
-            ? OpenInstallLock(managed, forInstall: false) : null;
+        var path = Path.GetFullPath(executable);
+        return GetManagedInstallDirectories(DefaultInstallDirectory).Any(directory =>
+            path.StartsWith(directory + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            ? OpenInstallLock(DefaultInstallDirectory, forInstall: false) : null;
+    }
+
+    internal static string[] GetManagedInstallDirectories(string destination)
+    {
+        var recovery = destination + ".recovery";
+        try
+        {
+            var marker = Path.Combine(Path.GetDirectoryName(destination)!, ActiveInstallFileName);
+            if (File.ReadAllText(marker).Trim().Equals(Path.GetFileName(recovery), StringComparison.OrdinalIgnoreCase))
+                return [recovery, destination, recovery + ".previous", destination + ".previous"];
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+        return [destination, recovery, destination + ".previous", recovery + ".previous"];
+    }
+
+    private static void SaveActiveInstall(string destination, string installed, Action<string>? report)
+    {
+        var marker = Path.Combine(Path.GetDirectoryName(destination)!, ActiveInstallFileName);
+        var pending = marker + "." + Guid.NewGuid().ToString("N");
+        try
+        {
+            File.WriteAllText(pending, Path.GetFileName(installed));
+            File.Move(pending, marker, overwrite: true);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            report?.Invoke($"Could not save the active Unreal install location (0x{error.HResult:X8}).");
+        }
+        finally { TryDeleteFile(pending); }
     }
 
     private static FileStream OpenInstallLock(string destination, bool forInstall)
@@ -402,12 +464,18 @@ internal static class UnrealClientInstaller
         var backup = destination + ".previous";
         if (Directory.Exists(destination) || !Directory.Exists(backup)) return;
         using var installLock = OpenInstallLock(destination, forInstall: true);
-        RestoreBackup(destination, backup);
+        RestoreBackup(destination);
     }
 
-    private static void RestoreBackup(string destination, string backup)
+    private static void RestoreBackup(string destination, Action<string>? report = null)
     {
-        if (!Directory.Exists(destination) && Directory.Exists(backup)) Directory.Move(backup, destination);
+        var backup = destination + ".previous";
+        if (Directory.Exists(destination) || !Directory.Exists(backup)) return;
+        try { Directory.Move(backup, destination); }
+        catch (Exception error) when (IsInstallPathBlocked(error))
+        {
+            report?.Invoke($"The previous Unreal installation is available at {backup}. Windows blocked restoring its folder.");
+        }
     }
 
     private static void TryDeleteDirectory(string path)

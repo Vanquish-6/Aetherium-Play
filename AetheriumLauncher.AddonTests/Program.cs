@@ -182,7 +182,8 @@ internal sealed class AddonTests
             "cancel interrupted Unreal install");
         Check(File.ReadAllText(installedContent) == "broken Unreal content" && !Directory.Exists(install + ".previous"),
             "interrupted promotion restores the previous install before another download");
-        Check(new FileInfo(part).Length == split && !Directory.Exists(install + ".incoming"),
+        Check(new FileInfo(part).Length == split &&
+              !Directory.EnumerateDirectories(Path.GetDirectoryName(install)!, "Windows.incoming-*").Any(),
             "cancel preserves the partial package and leaves the installed client usable");
 
         var progress = new InlineProgress(_ => { });
@@ -217,6 +218,33 @@ internal sealed class AddonTests
         Check(attempts == 2, "the Unreal download retries a temporary server error");
         Check(File.ReadAllText(installedContent) == "fixed Unreal content" && !File.Exists(part),
             "a server that ignores ranges can still provide a verified full install");
+
+        File.WriteAllText(installedContent, "old Unreal content");
+        using var keepOldFileOpen = new FileStream(installedContent, FileMode.Open, FileAccess.Read, FileShare.Read);
+        var requests = 0;
+        var events = new List<string>();
+        using var lockedInstall = new HttpClient(new UnrealTransport(_ =>
+        {
+            requests++;
+            return Reply(HttpStatusCode.OK, archive);
+        }));
+        var recovered = await UnrealClientInstaller.InstallAsync(catalog, install, lockedInstall, trusted,
+            progress, CancellationToken.None, events.Add);
+        Check(recovered == install + ".recovery" && requests == 1,
+            "a locked primary folder activates the same verified download in the recovery folder");
+        Check(File.ReadAllText(installedContent) == "old Unreal content" &&
+              File.ReadAllText(Path.Combine(recovered, contentFile)) == "fixed Unreal content",
+            "recovery keeps the locked install intact and publishes the replacement");
+        Check(UnrealClientInstaller.GetManagedInstallDirectories(install).First() == recovered &&
+              events.Any(message => message.Contains("Trying the recovery folder", StringComparison.Ordinal)),
+            "the next launcher run discovers the recovered install and diagnostics record the reason");
+        using var keepRecoveryFileOpen = new FileStream(Path.Combine(recovered, contentFile),
+            FileMode.Open, FileAccess.Read, FileShare.Read);
+        await ThrowsAsync<IOException>(() => UnrealClientInstaller.InstallAsync(catalog, install, lockedInstall, trusted,
+            progress, CancellationToken.None), "both locked folders report a recoverable install error");
+        Check(File.ReadAllBytes(part).SequenceEqual(archive) &&
+              UnrealClientInstaller.GetManagedInstallDirectories(install).First() == recovered,
+            "blocked replacement keeps the verified download and active install for retry");
 
         static HttpResponseMessage Reply(HttpStatusCode status, byte[] body) =>
             new(status) { Content = new ByteArrayContent(body) };

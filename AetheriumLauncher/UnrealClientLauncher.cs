@@ -18,7 +18,10 @@ public static class UnrealClientLauncher
         try { if (File.Exists(marker)) candidates.Add(File.ReadAllText(marker).Trim()); }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
-        candidates.Add(UnrealClientInstaller.DefaultInstallDirectory);
+        var managed = UnrealClientInstaller.GetManagedInstallDirectories(UnrealClientInstaller.DefaultInstallDirectory);
+        // A saved path can still point at the managed folder an update recovered from.
+        candidates.RemoveAll(candidate => IsManagedDirectory(candidate, managed));
+        candidates.AddRange(managed);
         candidates.Add(@"C:\ACDM-Unreal\Windows");
         candidates.Add(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory,"..","Windows")));
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -37,6 +40,20 @@ public static class UnrealClientLauncher
                 continue;
             }
             yield return directory;
+        }
+    }
+
+    private static bool IsManagedDirectory(string? candidate, string[] managed)
+    {
+        if (string.IsNullOrWhiteSpace(candidate)) return false;
+        try
+        {
+            var directory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(candidate));
+            return managed.Contains(directory, StringComparer.OrdinalIgnoreCase);
+        }
+        catch (Exception error) when (error is ArgumentException or IOException or NotSupportedException)
+        {
+            return false;
         }
     }
 

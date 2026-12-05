@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.54 - 2026-12-05
+
+- Unreal updates and repairs can activate the verified client in a recovery folder when Windows blocks replacing the original install folder. The launcher remembers the active folder and keeps the verified download for retry if both folders are blocked.
+- Unreal diagnostics record which install folder Windows blocked and where the launcher activated the update.
+
 ## 1.0.53 - 2026-12-04
 
 - Choose Classic, Unreal, or both in Aetherium Play Setup. Unreal can download its own base game data and update it when you connect.

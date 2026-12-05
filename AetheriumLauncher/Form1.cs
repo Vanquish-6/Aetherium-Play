@@ -1355,7 +1355,7 @@ public partial class Form1 : Form
             var installed = dataOnly
                 ? UnrealClientLauncher.FindInstalledDirectory(config.UnrealInstallPath)
                     ?? throw new FileNotFoundException("Install Unreal before refreshing its game data.")
-                : await PrepareUnrealClientAsync(config.UnrealInstallPath, reinstall: true);
+                : await PrepareUnrealClientAsync(config.UnrealInstallPath, reinstall: true, diagnostics);
             if (installed is null || IsDisposed)
             {
                 diagnostics.Write("Repair cancelled");
@@ -1444,14 +1444,15 @@ public partial class Form1 : Form
         }
     }
 
-    private async Task<string?> PrepareUnrealClientAsync(string preferred, bool reinstall)
+    private async Task<string?> PrepareUnrealClientAsync(string preferred, bool reinstall, UnrealDiagnostics diagnostics)
     {
         if (preparingUnrealClient) return null;
         preparingUnrealClient = true;
         if (repairUnrealButton is not null) repairUnrealButton.Enabled = false;
         try
         {
-            var installed = await UnrealClientInstaller.EnsureReadyAsync(this, preferred, launchCancellation.Token, reinstall);
+            var installed = await UnrealClientInstaller.EnsureReadyAsync(
+                this, preferred, launchCancellation.Token, reinstall, diagnostics.Write);
             if (installed is null || IsDisposed) return null;
             unrealInstallPath = installed;
             if (clientChoice.SelectedIndex == 1) installPathTextBox.Text = installed;
@@ -1508,7 +1509,7 @@ public partial class Form1 : Form
             {
                 unrealDiagnostics = UnrealDiagnostics.Begin(UnrealClientLauncher.GetUserDirectory(config.SelectedSlotId), config.Port, repair: false);
                 unrealDiagnostics.Write("Checking the selected Unreal installation");
-                var installed = await PrepareUnrealClientAsync(config.UnrealInstallPath, reinstall: false);
+                var installed = await PrepareUnrealClientAsync(config.UnrealInstallPath, reinstall: false, unrealDiagnostics);
                 if (installed is null)
                 {
                     unrealDiagnostics.Write("Play cancelled");
