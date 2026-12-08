@@ -105,8 +105,10 @@ controls under Tools. Its source is not included in the public launcher source.
 Public launcher source:
 https://github.com/Vanquish-6/Aetherium-Play
 
-Version 1.0.30 source/release record:
-https://github.com/Vanquish-6/Aetherium-Play/releases/tag/v1.0.30
+Find the tag matching the version shown in Setup for its source commit,
+installer SHA-256, and Authenticode signing status.
+https://github.com/Vanquish-6/Aetherium-Play/releases
 
-The release page links the exact source commit and includes the setup SHA-256
-file. Aetherium Play 1.0.30 is unsigned; no Authenticode signature is claimed.
+If Windows Security flags a file during installation, leave it quarantined.
+For support, include the threat name and affected filename from Protection
+history, the setup version, and the step where the alert appeared.
