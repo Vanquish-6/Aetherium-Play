@@ -223,10 +223,11 @@ Each release must link its exact source commit, publish the setup SHA-256, and
 state its signing status. The current release workflow produces an unsigned
 setup and an attached `.sha256` file; it does not claim Authenticode signing.
 
-This behavior may receive extra scrutiny from Defender, SmartScreen, or other
-endpoint tools, especially for an unsigned release. Published builds should
-include their exact SHA-256 and signing status. Players should not be asked to
-disable security software.
+### Reporting a Windows security alert
+
+- If Windows Security names a threat or quarantines a file, open **Windows Security → Protection history** and expand the event. Share the threat name, the affected filename, the Aetherium Play version, and whether it happened during download, install, update, or Play. You can redact your Windows username. Keep protection enabled and leave quarantined files in place during investigation.
+- If the dialog says **Windows protected your PC** and mentions an unrecognized app, share the app name and publisher shown in the dialog. SmartScreen considers the reputation of the downloaded file and its publisher. [Microsoft's SmartScreen guide](https://learn.microsoft.com/windows/apps/package-and-deploy/smartscreen-reputation)
+- To check a downloaded installer, run `Get-FileHash .\AetheriumPlaySetup.exe -Algorithm SHA256` from its folder in PowerShell. Compare the result with `AetheriumPlaySetup.exe.sha256` on the [release page for that version](https://github.com/Vanquish-6/Aetherium-Play/releases). A matching hash identifies the released file.
 
 ## Transparency: downloads and third-party pieces
 

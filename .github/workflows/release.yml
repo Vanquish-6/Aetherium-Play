@@ -118,6 +118,20 @@ jobs:
             -p:AetheriumVersion=$version -- --job-kill-integration $clientPath
           if ($LASTEXITCODE -ne 0) { throw "Forced-launcher containment integration failed ($LASTEXITCODE)." }
 
+      - name: Scan Windows release with Microsoft Defender
+        id: defender
+        timeout-minutes: 20
+        shell: pwsh
+        run: .\tools\Test-ReleaseDefender.ps1
+
+      - name: Save Defender scan log
+        if: ${{ !cancelled() && steps.defender.outcome != 'skipped' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: defender-scan
+          path: artifacts/defender-scan.log
+          if-no-files-found: error
+
       - name: Publish GitHub Release
         shell: pwsh
         env:
