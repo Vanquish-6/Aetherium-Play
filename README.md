@@ -113,7 +113,7 @@ Launcher features:
   `game.install.path`. The override rejects UNC/device/reparse paths, empty DATs,
   and any client outside the exact supported hashes before showing the launcher.
 
-### Optional Aeth-Tank add-on (1.0.45 candidate)
+### Optional Aeth-Tank add-on
 
 Tools > Aeth-Tank add-on opens the optional add-on manager. Once a verified
 release is available, the launcher offers Install, Not now, and Don't ask again.
@@ -125,9 +125,22 @@ Aeth-Tank is a separately distributed proprietary native DLL. Its source,
 development tools, and binaries are not part of the launcher installer. A
 production launcher accepts only a signed release manifest from a compiled
 trusted key, an approved HTTPS download host, the exact package/file hashes,
-and a compatible signed native DLL. The release feed and public signing-key
-map are intentionally unconfigured in this candidate: it reports that the
-release is not yet available and does not download a placeholder package.
+and a compatible native DLL matching the signed manifest. Windows code
+signing is a separate check from the publisher's release signature.
+
+For enabled installations, Play can check for account add-on updates before
+starting Classic on the official White or Red server. This is optional for
+each login. If you choose Yes, Play sends the selected game account name,
+password and cached package digest to https://aetherium.ac/api/addons/account
+over HTTPS when you click Play. It never follows redirects on this request.
+Change your choice in Tools > Account add-on updates. Changing the account
+name clears the choice for that slot.
+
+Play asks before installing a new account package. It keeps one verified
+package in a separate local cache. Reusing the files requires a fresh access
+check for each launch. A declined or unavailable update leaves the regular
+release available if installed. Close any open Classic windows to replace
+an installed package. Versions 0.1.74 and 0.1.75 have been retired.
 
 The signed manifest records the protection provider as `vmprotect`, `themida`,
 or `xollvm`. These are distinct values; adding `xollvm` does not label its output
@@ -136,8 +149,7 @@ The field is a signed publisher declaration about the build process. The
 launcher verifies the approved bytes and publisher, but cannot prove from that
 label or a file hash that obfuscation ran or how effective it is. The private
 release workflow must verify the chosen transformation before declaring the
-provider, then sign the final DLL and release manifest. Drafts and unsigned
-DLLs remain unavailable for managed installation.
+provider, then sign the manifest containing the final DLL hash.
 
 Runtime files live under
 %LocalAppData%\AetheriumPlay\Addons\AethTank\versions; stable character settings
@@ -156,8 +168,6 @@ also suppresses it in development builds. Existing unrelated per-slot plugin
 registration is restored when Aeth-Tank is disabled.
 
 The independent release workflow lives in the private Aeth-Tank project.
-This candidate does not publish releases, create download credentials, or
-claim that an unsigned/unprotected draft is ready for players.
 
 Build.ps1 runs the offline add-on verification/recovery tests before publishing
 local build output. The optional UI regression command is

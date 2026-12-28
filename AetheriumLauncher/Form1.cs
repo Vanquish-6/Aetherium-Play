@@ -569,7 +569,10 @@ public partial class Form1 : Form
     private void WriteFieldsToSelectedSlot()
     {
         var slot = SelectedSlot();
-        slot.Account = usernameTextBox.Text.Trim();
+        var account = usernameTextBox.Text.Trim();
+        if (!string.Equals(slot.Account, account, StringComparison.OrdinalIgnoreCase))
+            slot.AccountUpdates = null;
+        slot.Account = account;
         slot.Password = passwordTextBox.Text.Trim();
         slot.Port = serverChoice.RedSelected
             ? AetheriumInstallationConfiguration.RedServerPort
@@ -606,6 +609,7 @@ public partial class Form1 : Form
     {
         target.Account = source.Account;
         target.Password = source.Password;
+        target.AccountUpdates = source.AccountUpdates;
         target.Port = source.Port;
     }
 
@@ -616,6 +620,7 @@ public partial class Form1 : Form
             Id = source.Id,
             Account = source.Account,
             Password = source.Password,
+            AccountUpdates = source.AccountUpdates,
             Port = source.Port,
         };
     }
@@ -732,6 +737,11 @@ public partial class Form1 : Form
         {
             using var dialog = new AethTankAddonForm();
             dialog.ShowDialog(this);
+        });
+        menu.Items.Add("Account add-on updates...", null, (_, _) =>
+        {
+            WriteFieldsToSelectedSlot();
+            if (ChooseAccountUpdates(SelectedSlot())) SaveControlsToConfig();
         });
         menu.Items.Add("Install or Repair Unreal...", null, RepairUnrealClient_Click);
         menu.Items.Add("Refresh Unreal Game Data", null, async (_, _) => await RepairUnrealAsync(dataOnly: true));
@@ -1465,6 +1475,79 @@ public partial class Form1 : Form
         }
     }
 
+    private bool ChooseAccountUpdates(AccountSlot slot)
+    {
+        if (string.IsNullOrWhiteSpace(slot.Account))
+        {
+            MessageBox.Show(this, "Choose an account first.", LauncherName);
+            return false;
+        }
+        var answer = MessageBox.Show(this,
+            $"Check for account add-on updates for {slot.Account} when you play Classic?\r\n\r\n" +
+            "If you choose Yes, Play sends this account's game name and password to aetherium.ac over HTTPS " +
+            "to check access before starting Classic. You decide whether to install each new version.\r\n\r\n" +
+            "Choose No to use the regular add-on. Change this any time in Tools > Account add-on updates.",
+            LauncherName, MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2);
+        if (answer == DialogResult.Cancel) return false;
+        slot.AccountUpdates = answer == DialogResult.Yes;
+        return true;
+    }
+
+    private async Task<AethTankAccountSelection?> PrepareAccountAddonAsync(
+        LaunchConfig config, CancellationToken token)
+    {
+        var manager = AethTankAddonManager.Default;
+        try
+        {
+            // Retire the former in-game installer. Use the normal, verified
+            // manager to migrate older installations when a newer build exists.
+            var status = manager.GetStatus();
+            if (status.Enabled && status.CurrentVersion is "0.1.74" or "0.1.75" && !status.GameRunning)
+            {
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+                timeout.CancelAfter(TimeSpan.FromSeconds(12));
+                var regular = await manager.CheckForUpdateAsync(timeout.Token);
+                if (regular is not null && !IsDisposed && !token.IsCancellationRequested &&
+                    MessageBox.Show(this, $"Your previous Aeth-Tank version has been retired. " +
+                        $"Install the regular {regular.Version} update before starting Classic?",
+                        LauncherName, MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
+                    await manager.InstallAsync(regular, cancellationToken: token);
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+        catch (Exception)
+        {
+            // An unavailable public release must not prevent a separate account check.
+            if (!IsDisposed && !token.IsCancellationRequested)
+                MessageBox.Show(this, "The regular add-on update was unavailable. " +
+                    "You can try again in Tools > Aeth-Tank add-on.",
+                    LauncherName, MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+
+        token.ThrowIfCancellationRequested();
+        if (IsDisposed) return null;
+        try
+        {
+            return await manager.CheckAccountAsync(config, version =>
+                !IsDisposed && !token.IsCancellationRequested &&
+                MessageBox.Show(this,
+                    $"Aeth-Tank {version} is available for {config.TicketKey}. Install it for this launch?\r\n\r\n" +
+                    "Play will verify the signed release before starting Classic. Your profiles stay in place.",
+                    LauncherName, MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes, token);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+        catch (Exception)
+        {
+            // No exception bodies from a credential-bearing request in the UI or logs.
+            if (!IsDisposed && !token.IsCancellationRequested)
+                MessageBox.Show(this, "The optional add-on update was unavailable. " +
+                    "Classic will continue with the regular add-on if available. " +
+                    "Close any other Classic windows before trying a new installation.",
+                    LauncherName, MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+        return null;
+    }
+
     private async void LaunchButton_Click(object? sender, EventArgs e)
     {
         if (layoutPreviewConfig is not null || (clientChoice.SelectedIndex == 1 && preparingUnrealClient)) return;
@@ -1519,13 +1602,20 @@ public partial class Form1 : Form
                 UnrealClientLauncher.Validate(config);
             }
             else ClientLauncher.ValidateForLaunch(config);
+            if (AethTankAddonManager.CanCheckAccount(config) &&
+                config.SelectedSlot.AccountUpdates is null && AethTankAddonManager.Default.GetStatus().Enabled &&
+                ChooseAccountUpdates(SelectedSlot()))
+                config.SelectedSlot.AccountUpdates = SelectedSlot().AccountUpdates;
             SaveControlsToConfig();
+
+            var accountRelease = config.UseUnrealClient ? null :
+                await PrepareAccountAddonAsync(config, launchCancellation.Token);
 
             var result = unrealDiagnostics is not null
                 ? await RunWithUnrealBaseDataAsync(
                     () => UnrealClientLauncher.Start(config, launchCancellation.Token, unrealDiagnostics), unrealDiagnostics)
-                : await Task.Run(() => ClientLauncher.Start(config, ClientLauncher.GetRepositoryToolsDirectory(),
-                    cancellationToken: launchCancellation.Token), launchCancellation.Token);
+                : await Task.Run(() => ClientLauncher.StartClassic(config, ClientLauncher.GetRepositoryToolsDirectory(),
+                    true, null, launchCancellation.Token, accountRelease), launchCancellation.Token);
             if (result is null) return;
             TrackRuntimeGuard(result);
         }

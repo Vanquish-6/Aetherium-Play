@@ -30,6 +30,7 @@ internal sealed class AddonTests
             NativeChecks();
             await XollvmPackageChecks();
             await LifecycleChecks();
+            await AccountUpdateChecks();
             await LootEditorChecks();
             await RejectionChecks();
             UnrealReleaseChecks();
@@ -562,6 +563,216 @@ internal sealed class AddonTests
         return AethTankManifest.Verify(envelope, Options());
     }
 
+    private static byte[] AccountFrame(byte[] envelope, byte[] zip)
+    {
+        var frame = new byte[4 + envelope.Length + zip.Length];
+        BinaryPrimitives.WriteUInt32LittleEndian(frame, (uint)envelope.Length);
+        envelope.CopyTo(frame, 4);
+        zip.CopyTo(frame, 4 + envelope.Length);
+        return frame;
+    }
+
+    private async Task AccountUpdateChecks()
+    {
+        const string endpoint = AethTankReleasePolicy.AccountUrl;
+        const string profile = AethTankManifest.PublicClientProfile;
+        var options = Options("account-updates") with
+        {
+            LauncherVersion = new Version(1, 0, 55),
+            DownloadHosts = new HashSet<string>(["download.example.test", "aetherium.ac"], StringComparer.OrdinalIgnoreCase),
+        };
+        var transport = new FakeHttp();
+        using var http = new HttpClient(transport);
+        var manager = new AethTankAddonManager(options, http, () => false,
+            (path, _) => AethTankBinaryVerifier.VerifyNativeImage(path));
+        var config = new LaunchConfig { Host = "play.aetherium.ac" };
+        var slot = config.SelectedSlot;
+        slot.Account = "fixture-one";
+        slot.Password = "first-test-only";
+        slot.AccountUpdates = true;
+        var confirmations = 0;
+        var allowInstall = true;
+        Task<AethTankAccountSelection?> CheckAccount()
+        {
+            config.SyncSelectedSlotToLaunchFields();
+            return manager.CheckAccountAsync(config, version =>
+            {
+                Check(version == "0.1.77", "confirmation identifies the signed account version");
+                confirmations++;
+                return allowInstall;
+            }, CancellationToken.None);
+        }
+        async Task NoCredentials(string reason)
+        {
+            var requestCount = transport.Requests;
+            Check(await CheckAccount() is null && transport.Requests == requestCount, reason);
+        }
+
+        await NoCredentials("never send credentials before installing the optional add-on");
+        var standard = Configure(transport, "0.1.76", 76);
+        await manager.InstallAsync(standard);
+        string publicPath;
+        using (var lease = manager.AcquireForLaunch(profile))
+        {
+            publicPath = lease.PluginPath!;
+            Check(File.ReadAllBytes(publicPath).SequenceEqual(NativeDll(76)), "standard launch uses the public file");
+        }
+        slot.AccountUpdates = null;
+        await NoCredentials("no account request without a decision");
+        slot.AccountUpdates = false;
+        await NoCredentials("opt-out prevents the account request");
+        slot.AccountUpdates = true;
+        config.Host = "play.aetherium.ac.example.test";
+        await NoCredentials("a similarly named third-party server never sends credentials");
+        config.Host = "play.aetherium.ac";
+        slot.Port = 9002;
+        await NoCredentials("non-official ports never send credentials");
+        slot.Port = AetheriumInstallationConfiguration.WhiteServerPort;
+        config.UseUnrealClient = true;
+        await NoCredentials("account package checks are Classic only");
+        config.UseUnrealClient = false;
+        slot.Password = "";
+        await NoCredentials("a missing password prevents the account request");
+        slot.Password = "first-test-only";
+        slot.Account = "  ";
+        await NoCredentials("a blank account name prevents the account request");
+        slot.Account = "fixture-one";
+        manager.SetEnabled(false);
+        await NoCredentials("a disabled add-on never submits account credentials");
+        manager.SetEnabled(true);
+
+        var package = Archive(Contents(77));
+        var payload = Payload("0.1.77", 77);
+        payload.PackageUrl = endpoint;
+        payload.PackageSha256 = Hash(package);
+        payload.PackageSize = package.Length;
+        var envelope = Envelope(payload);
+        var accountRelease = AethTankManifest.Verify(envelope, options);
+        transport.Responses[Feed] = (HttpStatusCode.OK, envelope);
+        await RejectAsync(() => manager.CheckForUpdateAsync(), "account release cannot enter the public feed");
+        await RejectAsync(() => manager.InstallAsync(accountRelease), "account release cannot become the public install");
+        transport.Responses[Feed] = (HttpStatusCode.OK, standard.Envelope);
+
+        var status = HttpStatusCode.NoContent;
+        var body = Array.Empty<byte>();
+        var expectedDigest = "";
+        var switchDuringRequest = false;
+        transport.Respond = async (request, token) =>
+        {
+            Check(request.Method == HttpMethod.Post && request.RequestUri?.AbsoluteUri == endpoint,
+                "only POST to the dedicated HTTPS endpoint, with no secrets in the URL");
+            Check(request.Content?.Headers.ContentType?.MediaType == "application/json",
+                "account credentials use a JSON request");
+            Check(request.Headers.CacheControl?.NoStore == true, "account update request is not cacheable");
+            using var json = JsonDocument.Parse(await request.Content!.ReadAsByteArrayAsync(token));
+            var fields = json.RootElement;
+            Check(fields.GetProperty("accountName").GetString() == config.SelectedSlot.Account &&
+                  fields.GetProperty("password").GetString() == config.SelectedSlot.Password,
+                "send only the selected slot credentials");
+            Check(string.Equals(fields.GetProperty("packageSha256").GetString() ?? "", expectedDigest,
+                StringComparison.OrdinalIgnoreCase), "only a verified cache digest is advertised");
+            var response = new HttpResponseMessage(status)
+            {
+                RequestMessage = request,
+                Content = new ByteArrayContent(body),
+            };
+            response.Content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+            if (status == HttpStatusCode.TemporaryRedirect)
+                response.Headers.Location = new Uri("https://other.example.test/account");
+            if (switchDuringRequest) config.SelectedSlotId = "2";
+            return response;
+        };
+        Check(await CheckAccount() is null && confirmations == 0, "no offer leaves the public installation active");
+        status = HttpStatusCode.TemporaryRedirect;
+        await RejectAsync(() => CheckAccount(), "an account request never follows a redirect");
+        status = HttpStatusCode.OK;
+        body = [1, 0, 0];
+        await RejectAsync(() => CheckAccount(), "account response requires the full length prefix");
+        body = [255, 255, 255, 255];
+        await RejectAsync(() => CheckAccount(), "oversized account manifest rejected before allocation");
+        body = AccountFrame(standard.Envelope, transport.Responses[Package].Body);
+        await RejectAsync(() => CheckAccount(), "a valid public signature does not authorize the account endpoint");
+        var badEnvelope = JsonSerializer.Deserialize<AethTankManifestEnvelope>(envelope, AethTankManifest.Json)!;
+        var badSignature = Convert.FromBase64String(badEnvelope.SignatureBase64);
+        badSignature[0] ^= 1;
+        badEnvelope.SignatureBase64 = Convert.ToBase64String(badSignature);
+        body = AccountFrame(JsonSerializer.SerializeToUtf8Bytes(badEnvelope, AethTankManifest.Json), package);
+        await RejectAsync(() => CheckAccount(), "a corrupt account signature is refused");
+        body = AccountFrame(envelope, []);
+        await RejectAsync(() => CheckAccount(), "envelope alone cannot authorize a cache miss");
+        body = AccountFrame(envelope, package);
+        body[^1] ^= 1;
+        await RejectAsync(() => CheckAccount(), "a changed package is rejected even with the signed size");
+        Check(manager.CachedAccountPackageSha256() == "", "rejected packages cannot populate the account cache");
+
+        body = AccountFrame(envelope, package);
+        allowInstall = false;
+        var beforeDecline = confirmations;
+        Check(await CheckAccount() is null && confirmations == beforeDecline + 1 &&
+              manager.CachedAccountPackageSha256() == "", "declining the account release does not install it");
+        allowInstall = true;
+        var selection = await CheckAccount();
+        Check(selection is not null && confirmations == beforeDecline + 2, "signed account install requires consent");
+        expectedDigest = payload.PackageSha256;
+        Check(manager.GetStatus() is { CurrentVersion: "0.1.76", PreviousVersion: null, Enabled: true },
+            "account install leaves public version and rollback untouched");
+        string privatePath;
+        using (var lease = manager.AcquireForLaunch(profile, account: selection))
+        {
+            privatePath = lease.PluginPath!;
+            Check(privatePath != publicPath && File.ReadAllBytes(privatePath).SequenceEqual(NativeDll(77)),
+                "verified account package loads only for the authorized launch");
+            using var other = manager.AcquireForLaunch(profile);
+            Check(other.PluginPath == publicPath, "a concurrent ordinary launch cannot inherit an account release");
+            Reject(manager.Uninstall, "the account launch also holds an installation lease");
+        }
+        using (var replay = manager.AcquireForLaunch(profile, account: selection))
+            Check(replay.PluginPath is null || replay.PluginPath == publicPath, "account selection is single-use");
+        using (var forged = manager.AcquireForLaunch(profile,
+                   account: new AethTankAccountSelection(payload.Version, expectedDigest)))
+            Check(forged.PluginPath is null || forged.PluginPath == publicPath, "cache identity is not launch permission");
+
+        config.SelectedSlotId = "2";
+        config.SelectedSlot.Account = "fixture-two";
+        config.SelectedSlot.Password = "second-test-only";
+        await NoCredentials("the second slot does not inherit opt-in");
+        config.SelectedSlot.AccountUpdates = true;
+        config.SelectedSlot.Port = AetheriumInstallationConfiguration.RedServerPort;
+        status = HttpStatusCode.NoContent;
+        body = [];
+        var before = transport.Requests;
+        var denied = await CheckAccount();
+        using (var other = manager.AcquireForLaunch(profile, account: denied))
+            Check(denied is null && transport.Requests == before + 1 && other.PluginPath == publicPath,
+                "fresh denial on the other account selects the original verified public install");
+        config.SelectedSlotId = "1";
+        status = HttpStatusCode.OK;
+        body = AccountFrame(envelope, []);
+        switchDuringRequest = true;
+        Check(await CheckAccount() is null, "changing slots during authentication discards the old reply");
+        switchDuringRequest = false;
+        config.SelectedSlotId = "1";
+        before = transport.Requests;
+        var beforeHit = confirmations;
+        var cached = await CheckAccount();
+        using (var admin = manager.AcquireForLaunch(AethTankManifest.AdminClientProfile, account: cached))
+            Check(cached is not null && transport.Requests == before + 1 && confirmations == beforeHit &&
+                  admin.PluginPath == privatePath, "a fresh authorized cache hit skips both ZIP and install prompt");
+        var pending = await CheckAccount();
+        manager.SetEnabled(false);
+        using (var disabled = manager.AcquireForLaunch(profile, account: pending))
+            Check(disabled.PluginPath is null, "disable wins over an outstanding account selection");
+        manager.SetEnabled(true);
+        File.WriteAllText(privatePath, "tampered");
+        expectedDigest = "";
+        await RejectAsync(() => CheckAccount(), "a changed cache cannot be reused with an envelope-only reply");
+        using (var ordinary = manager.AcquireForLaunch(profile))
+            Check(ordinary.PluginPath == publicPath, "a damaged account cache leaves the public install usable");
+        manager.Uninstall();
+        Check(!File.Exists(publicPath) && !File.Exists(privatePath) && !manager.GetStatus().Installed,
+            "uninstall removes public and account packages");
+    }
+
     private async Task XollvmPackageChecks()
     {
         var transport = new FakeHttp();
@@ -903,11 +1114,13 @@ internal sealed class FakeHttp : HttpMessageHandler
     internal readonly Dictionary<string, (HttpStatusCode Status, byte[] Body)> Responses = new(StringComparer.Ordinal);
     internal int Requests;
     internal Action<string>? BeforeResponse;
+    internal Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? Respond;
     protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         Requests++;
         BeforeResponse?.Invoke(request.RequestUri!.AbsoluteUri);
+        if (Respond is not null) return Respond(request, cancellationToken);
         if (!Responses.TryGetValue(request.RequestUri!.AbsoluteUri, out var value))
             throw new InvalidOperationException("Unexpected test HTTP request.");
         return Task.FromResult(new HttpResponseMessage(value.Status)

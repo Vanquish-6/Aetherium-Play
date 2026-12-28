@@ -34,7 +34,7 @@ internal sealed class AethTankAddonState
 /// Installs only separately downloaded, signed runtime packages. This manager
 /// contains no Aeth-Tank implementation or publishing credentials.
 /// </summary>
-internal sealed class AethTankAddonManager
+internal sealed partial class AethTankAddonManager
 {
     internal static AethTankAddonManager Default { get; } =
         new(AethTankReleasePolicy.CreateOptions());
@@ -74,7 +74,7 @@ internal sealed class AethTankAddonManager
 
     private static HttpClient CreateHttpClient()
     {
-        var handler = new HttpClientHandler { AllowAutoRedirect = false };
+        var handler = new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false };
         var client = new HttpClient(handler) { Timeout = TimeSpan.FromMinutes(3) };
         client.DefaultRequestHeaders.UserAgent.ParseAdd("AetheriumPlay-AethTankAddons/1");
         return client;
@@ -108,16 +108,21 @@ internal sealed class AethTankAddonManager
         {
             EnsureSafeRoot(create: false);
             var state = ReadState();
+            var available = PublicVersion(state);
             return new(
                 ReleaseConfigured, managed, state.CurrentVersion is not null,
                 state.CurrentVersion is not null && state.Enabled,
-                state.CurrentVersion, state.PreviousVersion,
+                state.CurrentVersion, IsRetired(state.PreviousVersion) ? null : state.PreviousVersion,
                 state.PromptDismissed, state.DontAskAgain, gameRunning(),
-                state.CurrentVersion is not null
+                IsRetired(state.CurrentVersion)
+                    ? available is null
+                        ? "This version is retired. Install a supported Aeth-Tank release."
+                        : $"This version is retired. Aeth-Tank {available} is available as a fallback."
+                    : state.CurrentVersion is not null
                     ? $"Aeth-Tank {state.CurrentVersion} is {(state.Enabled ? "enabled for the next launch" : "disabled")}."
                     : ReleaseConfigured ? "Aeth-Tank is optional. Choose Install to add it."
                     : "Aeth-Tank release is not available yet.",
-                state.CurrentVersion is { } version &&
+                available is { } version &&
                     File.Exists(Path.Combine(VersionDirectory(version), AethTankManifest.LootEditorFile)));
         }
         catch (Exception ex) when (IsExpectedFailure(ex))
@@ -134,9 +139,10 @@ internal sealed class AethTankAddonManager
         if (!ReleaseConfigured) return null;
         var bytes = await DownloadManifestAsync(cancellationToken);
         var release = AethTankManifest.Verify(bytes, options);
-        var state = ReadState();
-        return state.CurrentVersion is null ||
-            AethTankManifest.ParseVersion(release.Version) > AethTankManifest.ParseVersion(state.CurrentVersion)
+        CheckReleaseScope(release, account: false);
+        var current = PublicVersion(ReadState());
+        return current is null ||
+            AethTankManifest.ParseVersion(release.Version) > AethTankManifest.ParseVersion(current)
             ? release : null;
     }
 
@@ -149,13 +155,15 @@ internal sealed class AethTankAddonManager
         // Reverify exact signed bytes; a caller cannot mutate an earlier parsed
         // object to replace the URL, filenames, version, or accepted hashes.
         release = AethTankManifest.Verify(release.Envelope, options);
+        CheckReleaseScope(release, account: false);
         if (!ReleaseConfigured)
             throw new InvalidOperationException("Aeth-Tank release is not available yet.");
         using var mutation = AcquireMutation();
         using var stateLock = AcquireStateLock();
         var state = ReadState();
-        if (state.CurrentVersion is not null &&
-            AethTankManifest.ParseVersion(release.Version) <= AethTankManifest.ParseVersion(state.CurrentVersion))
+        var current = PublicVersion(state);
+        if (current is not null &&
+            AethTankManifest.ParseVersion(release.Version) <= AethTankManifest.ParseVersion(current))
             throw new InvalidOperationException("Use Roll back to select an already installed older release.");
         EnsureDataDirectory();
         var stagingRoot = Path.Combine(options.RootDirectory, "staging");
@@ -170,7 +178,8 @@ internal sealed class AethTankAddonManager
             progress?.Report($"Downloading Aeth-Tank {release.Version}...");
             await DownloadPackageAsync(release, archivePath, cancellationToken);
             progress?.Report("Checking the signed Aeth-Tank package...");
-            ExtractVerifiedPackage(archivePath, payloadDirectory, release.Payload);
+            using (var archive = File.OpenRead(archivePath))
+                ExtractVerifiedPackage(archive, payloadDirectory, release.Payload, cancellationToken);
             verifyBinary(Path.Combine(payloadDirectory, "aeth-tank.dll"), release.Payload);
             cancellationToken.ThrowIfCancellationRequested();
             if (gameRunning())
@@ -190,7 +199,7 @@ internal sealed class AethTankAddonManager
                 // The version directory becomes visible as one complete unit.
                 Directory.Move(payloadDirectory, destination);
             }
-            state.PreviousVersion = state.CurrentVersion;
+            state.PreviousVersion = current;
             state.CurrentVersion = release.Version;
             state.Enabled = true;
             state.PromptDismissed = true;
@@ -209,9 +218,9 @@ internal sealed class AethTankAddonManager
         var state = ReadState();
         if (enabled)
         {
-            if (state.CurrentVersion is null)
+            if (PublicVersion(state) is not { } version)
                 throw new InvalidOperationException("Install Aeth-Tank before enabling it.");
-            VerifyInstalled(state.CurrentVersion);
+            VerifyInstalled(version);
             EnsureDataDirectory();
         }
         state.Enabled = enabled;
@@ -233,10 +242,11 @@ internal sealed class AethTankAddonManager
         using var mutation = AcquireMutation();
         using var stateLock = AcquireStateLock();
         var state = ReadState();
-        if (state.PreviousVersion is null)
+        if (state.PreviousVersion is null || IsRetired(state.PreviousVersion))
             throw new InvalidOperationException("No previous Aeth-Tank release is available.");
         VerifyInstalled(state.PreviousVersion);
-        (state.CurrentVersion, state.PreviousVersion) = (state.PreviousVersion, state.CurrentVersion);
+        (state.CurrentVersion, state.PreviousVersion) =
+            (state.PreviousVersion, IsRetired(state.CurrentVersion) ? null : state.CurrentVersion);
         SaveState(state);
     }
 
@@ -258,10 +268,11 @@ internal sealed class AethTankAddonManager
         SaveState(state);
         // User profiles remain under the stable data directory. Persisting the
         // disabled managed state also prevents an old developer marker fallback.
-        if (Directory.Exists(VersionsDirectory))
+        foreach (var directory in new[] { AccountDirectory, VersionsDirectory })
         {
-            EnsureSafeTree(VersionsDirectory);
-            Directory.Delete(VersionsDirectory, recursive: true);
+            if (!Directory.Exists(directory)) continue;
+            EnsureSafeTree(directory);
+            Directory.Delete(directory, recursive: true);
         }
     }
 
@@ -270,8 +281,11 @@ internal sealed class AethTankAddonManager
     /// Keep this lease until the game exits so updating cannot race Play.
     /// Verification failures disable only the add-on for this launch.
     /// </summary>
-    internal AethTankLaunchLease AcquireForLaunch(string clientProfileId, Action<string>? report = null)
+    internal AethTankLaunchLease AcquireForLaunch(
+        string clientProfileId, Action<string>? report = null, AethTankAccountSelection? account = null)
     {
+        // A digest, a version string, or a cached file is never launch permission.
+        if (account is not null && !accountSelections.Remove(account)) account = null;
         FileStream stream;
         try
         {
@@ -297,14 +311,22 @@ internal sealed class AethTankAddonManager
                 report?.Invoke("Aeth-Tank is disabled for this launch: the selected client is not compatible.");
                 return lease;
             }
-            var pluginPath = Path.Combine(VersionDirectory(state.CurrentVersion), "aeth-tank.dll");
+            var version = account?.Version ?? PublicVersion(state);
+            if (version is null)
+            {
+                report?.Invoke("The installed Aeth-Tank version is retired. Check for updates.");
+                return lease;
+            }
+            var directory = account is null ? VersionDirectory(version) : AccountDirectory;
+            var pluginPath = Path.Combine(directory, "aeth-tank.dll");
+            EnsureNoReparseComponents(pluginPath);
             // Pin the exact DLL against write/delete before hashing, parsing,
             // signature verification, and the subsequent native LoadLibrary.
             // Keep the handle for the game lifetime, including other slots.
             var binaryLock = new FileStream(pluginPath, FileMode.Open, FileAccess.Read, FileShare.Read);
             try
             {
-                var release = VerifyInstalled(state.CurrentVersion);
+                var release = account is null ? VerifyInstalled(version) : VerifyAccountCache(account);
                 if (!AethTankManifest.SupportsClient(release.Payload, clientProfileId))
                 {
                     report?.Invoke("Aeth-Tank is disabled for this launch: this release does not support the selected client.");
@@ -316,7 +338,7 @@ internal sealed class AethTankAddonManager
                 lease.PluginPath = pluginPath;
             }
             finally { binaryLock?.Dispose(); }
-            report?.Invoke($"Verified Aeth-Tank {state.CurrentVersion} for this launch.");
+            report?.Invoke($"Verified Aeth-Tank {version} for this launch.");
         }
         catch (Exception ex) when (IsExpectedFailure(ex))
         {
@@ -343,7 +365,7 @@ internal sealed class AethTankAddonManager
     {
         EnsureSafeRoot(create: false);
         using var lease = OpenLease(shared: true);
-        var version = ReadState().CurrentVersion ??
+        var version = PublicVersion(ReadState()) ??
             throw new InvalidOperationException("Install Aeth-Tank before opening the loot profile editor.");
         var path = Path.Combine(VersionDirectory(version), AethTankManifest.LootEditorFile);
         if (!File.Exists(path))
@@ -369,16 +391,19 @@ internal sealed class AethTankAddonManager
         }
     }
 
-    private AethTankRelease VerifyInstalled(string version)
+    private AethTankRelease VerifyInstalled(string version) =>
+        VerifyDirectory(VersionDirectory(version), version, account: false);
+
+    private AethTankRelease VerifyDirectory(string directory, string? version, bool account)
     {
-        var directory = VersionDirectory(version);
         EnsureSafeTree(directory);
         var envelopePath = Path.Combine(directory, EnvelopeFileName);
         var info = new FileInfo(envelopePath);
         if (!info.Exists || info.Length <= 0 || info.Length > AethTankManifest.MaximumEnvelopeBytes)
             throw new InvalidDataException("The installed Aeth-Tank release manifest is missing or invalid.");
         var release = AethTankManifest.Verify(File.ReadAllBytes(envelopePath), options);
-        if (release.Version != version)
+        CheckReleaseScope(release, account);
+        if (version is not null && release.Version != version)
             throw new InvalidDataException("The installed Aeth-Tank directory does not match its signed version.");
         var actualNames = Directory.EnumerateFileSystemEntries(directory)
             .Select(Path.GetFileName).ToHashSet(StringComparer.Ordinal);
@@ -471,14 +496,15 @@ internal sealed class AethTankAddonManager
     }
 
     private static void ExtractVerifiedPackage(
-        string archivePath, string destination, AethTankManifestPayload release)
+        Stream source, string destination, AethTankManifestPayload release, CancellationToken cancellationToken)
     {
-        using var archive = ZipFile.OpenRead(archivePath);
+        using var archive = new ZipArchive(source, ZipArchiveMode.Read, leaveOpen: true);
         if (archive.Entries.Count != release.Files.Count)
             throw new InvalidDataException("The Aeth-Tank archive has unexpected files.");
         var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var entry in archive.Entries)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var expected = release.Files.SingleOrDefault(file => file.Path == entry.FullName);
             var unixKind = ((uint)entry.ExternalAttributes >> 16) & 0xf000;
             if (expected is null || !seen.Add(entry.FullName) || entry.Length != expected.Size ||
@@ -494,6 +520,7 @@ internal sealed class AethTankAddonManager
                 int read;
                 while ((read = input.Read(buffer)) != 0)
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
                     copied = checked(copied + read);
                     if (copied > expected.Size)
                         throw new InvalidDataException("An unpacked Aeth-Tank file exceeded its approved size.");

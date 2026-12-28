@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.55 - 2026-12-28
+
+- Classic players with Aeth-Tank enabled can opt in to account add-on updates when clicking Play. Change that choice for each login in Tools > Account add-on updates.
+- Play checks access and verifies the signed package before launch. Each login needs fresh approval from the service, even when the files are already on disk.
+- Play offers a regular replacement for retired Aeth-Tank 0.1.74 and 0.1.75 installations. Your existing profiles stay in place.
+
 ## 1.0.54 - 2026-12-05
 
 - Unreal updates and repairs can activate the verified client in a recovery folder when Windows blocks replacing the original install folder. The launcher remembers the active folder and keeps the verified download for retry if both folders are blocked.

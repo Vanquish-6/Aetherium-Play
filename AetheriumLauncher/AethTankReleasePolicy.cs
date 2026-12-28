@@ -8,6 +8,7 @@ namespace AcLegacyLauncher;
 /// </summary>
 internal static class AethTankReleasePolicy
 {
+    internal const string AccountUrl = "https://aetherium.ac/api/addons/account";
     internal const string ManifestUrl =
         "https://aetherium.ac/downloads/aeth-tank/release-envelope.json";
 

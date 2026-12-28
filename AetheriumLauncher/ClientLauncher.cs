@@ -30,7 +30,16 @@ public static class ClientLauncher
         string? dgVoodooToolsDirectory = null,
         bool prepareGraphics = true,
         Action<string>? report = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        StartClassic(config, dgVoodooToolsDirectory, prepareGraphics, report, cancellationToken, null);
+
+    internal static ClientLaunchResult StartClassic(
+        LaunchConfig config,
+        string? dgVoodooToolsDirectory,
+        bool prepareGraphics,
+        Action<string>? report,
+        CancellationToken cancellationToken,
+        AethTankAccountSelection? account)
     {
         var (installDirectory, clientPath, expectedProfile) = ResolveValidatedLaunchTarget(config);
 
@@ -124,7 +133,7 @@ public static class ClientLauncher
             cancellationToken.ThrowIfCancellationRequested();
             // Every classic launch holds the shared add-on lease, even when the
             // add-on is disabled, so an update cannot race a new game process.
-            addonLease = AethTankAddonManager.Default.AcquireForLaunch(expectedProfile.Id, report);
+            addonLease = AethTankAddonManager.Default.AcquireForLaunch(expectedProfile.Id, report, account);
             tankPluginPath = addonLease.PluginPath;
             if (tankPluginPath is not null) tankDataDirectory = addonLease.DataDirectory;
             else if (!addonLease.ManagedStateExists)

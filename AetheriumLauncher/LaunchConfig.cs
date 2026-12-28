@@ -10,6 +10,9 @@ public sealed class AccountSlot
 
     public string Password { get; set; } = string.Empty;
 
+    // Null means the player has not chosen whether to check for this account.
+    public bool? AccountUpdates { get; set; }
+
     public int Port { get; set; } = AetheriumInstallationConfiguration.DefaultPort;
 }
 
