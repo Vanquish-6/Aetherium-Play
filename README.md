@@ -251,6 +251,16 @@ Player-facing disclosure is also shown during setup (`Installer\AetheriumPlaySou
 
 Wrong or changed uploads are refused; an existing `client.exe` is left alone.
 
+### Aetherium Research download
+
+Choosing **Aetherium Research** downloads one package from
+`https://aetherium.ac/downloads/research/`, only after you agree. It holds that
+world's `cell.dat` and `portal.dat` and two closed-source add-in libraries,
+`SpellResearch.dll` and a loader named `ACmvhlp.dll`, which add the Create Spell
+tab inside the client. The launcher pins the package and library SHA-256 values
+and keeps them in `%LocalAppData%\AetheriumPlay\Research`, apart from the
+White/Red install.
+
 ### MegaApiClient (source in-tree)
 
 MIT-licensed [MegaApiClient 1.10.5](https://github.com/gpailler/MegaApiClient)

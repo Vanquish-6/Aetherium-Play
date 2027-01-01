@@ -85,7 +85,7 @@ public partial class Form1 : Form
     private ArcaneButton? repairUnrealButton;
     private readonly TextBox usernameTextBox = new();
     private readonly TextBox hostTextBox = new();
-    private readonly ServerChoiceBar serverChoice = new();
+    private readonly ServerChoiceBar serverChoice = new(third: "Aetherium Research");
     private readonly WorldStatusBar worldStatus = new();
     private readonly System.Windows.Forms.Timer worldStatusTimer = new() { Interval = 15_000 };
     private readonly TextBox passwordTextBox = new();
@@ -463,9 +463,10 @@ public partial class Form1 : Form
             BackColor = Color.Transparent,
         };
         serverRow.Controls.Add(serverChoice);
-        serverRow.Controls.Add(worldStatus);
         layout.Controls.Add(CreateFieldRow("Server", serverRow));
         serverRow.Dock = DockStyle.Left;
+        layout.Controls.Add(CreateFieldRow("Status", worldStatus));
+        worldStatus.Dock = DockStyle.Left;
         zoneRow = CreateFieldRow("Zone", WrapLedger(zoneKeyTextBox));
         layout.Controls.Add(zoneRow);
 
@@ -574,9 +575,7 @@ public partial class Form1 : Form
             slot.AccountUpdates = null;
         slot.Account = account;
         slot.Password = passwordTextBox.Text.Trim();
-        slot.Port = serverChoice.RedSelected
-            ? AetheriumInstallationConfiguration.RedServerPort
-            : AetheriumInstallationConfiguration.WhiteServerPort;
+        slot.Port = ServerPorts[serverChoice.SelectedIndex];
     }
 
     private void LoadSelectedSlotFields()
@@ -587,7 +586,7 @@ public partial class Form1 : Form
         {
             usernameTextBox.Text = slot.Account;
             passwordTextBox.Text = slot.Password;
-            serverChoice.SetRedSelected(slot.Port == AetheriumInstallationConfiguration.RedServerPort);
+            serverChoice.SetSelection(ServerIndex(slot.Port));
         }
         finally
         {
@@ -664,10 +663,21 @@ public partial class Form1 : Form
             : $"{slot.Id}  {name}";
     }
 
+    private static readonly int[] ServerPorts =
+    [
+        AetheriumInstallationConfiguration.WhiteServerPort,
+        AetheriumInstallationConfiguration.RedServerPort,
+        AetheriumInstallationConfiguration.ResearchServerPort,
+    ];
+
+    private static readonly string[] ServerNames = ["White", "Red", "Aetherium Research"];
+
+    private static int ServerIndex(int port) => Math.Max(0, Array.IndexOf(ServerPorts, port));
+
     private static string SlotTip(AccountSlot slot, bool waitingForSharedDat)
     {
         var name = string.IsNullOrWhiteSpace(slot.Account) ? "No account saved" : slot.Account.Trim();
-        var server = slot.Port == AetheriumInstallationConfiguration.RedServerPort ? "Red" : "White";
+        var server = ServerNames[ServerIndex(slot.Port)];
         var detail = $"Slot {slot.Id} · {name} · {server}";
         return waitingForSharedDat
             ? detail + Environment.NewLine + "Waiting for shared game data update…"
@@ -1008,13 +1018,13 @@ public partial class Form1 : Form
         serverChoice.ApplyScale(scale, compact);
         worldStatus.ApplyScale(scale, compact);
 
-        optionRow.FlowDirection = FlowDirection.TopDown;
+        optionRow.FlowDirection = FlowDirection.LeftToRight;
         optionRow.WrapContents = false;
-        optionRow.Margin = ScalePadding(new Padding(compact ? 0 : 124, 12, 0, 0), scale);
-        toolRow.Margin = ScalePadding(new Padding(compact ? 0 : 124, 12, 0, 0), scale);
+        optionRow.Margin = ScalePadding(new Padding(compact ? 0 : 124, 6, 0, 0), scale);
+        toolRow.Margin = ScalePadding(new Padding(compact ? 0 : 124, 6, 0, 0), scale);
 
         useNoDisplayModeCheckBox.Font = CreateScaledFont("Georgia", 9.25f, FontStyle.Bold, scale, compact ? 6.5f : 8.25f);
-        useNoDisplayModeCheckBox.Margin = ScalePadding(new Padding(0, 0, 0, 6), scale);
+        useNoDisplayModeCheckBox.Margin = ScalePadding(new Padding(0, 0, 14, 0), scale);
         seedSafeGraphicsCheckBox.Font = CreateScaledFont("Georgia", 9.25f, FontStyle.Bold, scale, compact ? 6.5f : 8.25f);
         seedSafeGraphicsCheckBox.Margin = Padding.Empty;
 
@@ -1582,6 +1592,12 @@ public partial class Form1 : Form
             RefreshSlotChips();
 
             var config = ReadFormConfig();
+            var research = config.Port == AetheriumInstallationConfiguration.ResearchServerPort;
+            if (research && config.UseUnrealClient)
+            {
+                MessageBox.Show(this, "Aetherium Research uses the Classic client.", LauncherName);
+                return;
+            }
             if (startupInstallDirectory is not null && !config.UseUnrealClient)
             {
                 _ = LauncherStartupOptions.Parse(
@@ -1601,12 +1617,20 @@ public partial class Form1 : Form
                 config.UnrealInstallPath = installed;
                 UnrealClientLauncher.Validate(config);
             }
-            else ClientLauncher.ValidateForLaunch(config);
+            else if (!research) ClientLauncher.ValidateForLaunch(config);
             if (AethTankAddonManager.CanCheckAccount(config) &&
                 config.SelectedSlot.AccountUpdates is null && AethTankAddonManager.Default.GetStatus().Enabled &&
                 ChooseAccountUpdates(SelectedSlot()))
                 config.SelectedSlot.AccountUpdates = SelectedSlot().AccountUpdates;
             SaveControlsToConfig();
+
+            if (research)
+            {
+                var folder = ResearchClientInstaller.EnsureReady(this, config.InstallPath);
+                if (folder is null) return;
+                config.InstallPath = folder;
+                ClientLauncher.ValidateForLaunch(config);
+            }
 
             var accountRelease = config.UseUnrealClient ? null :
                 await PrepareAccountAddonAsync(config, launchCancellation.Token);
@@ -1852,7 +1876,7 @@ public partial class Form1 : Form
         }
 
         hostTextBox.Text = dataCenter.ServerAddress;
-        serverChoice.SetRedSelected(dataCenter.ServerPort == AetheriumInstallationConfiguration.RedServerPort);
+        serverChoice.SetSelection(ServerIndex(dataCenter.ServerPort));
         WriteFieldsToSelectedSlot();
         RefreshSlotChips();
     }
@@ -2608,7 +2632,7 @@ public partial class Form1 : Form
             AutoSizeMode = AutoSizeMode.GrowAndShrink;
             FlowDirection = FlowDirection.LeftToRight;
             WrapContents = false;
-            Margin = new Padding(10, 0, 0, 0);
+            Margin = Padding.Empty;
             Padding = Padding.Empty;
             try
             {
@@ -2636,7 +2660,7 @@ public partial class Form1 : Form
 
         public void ApplyScale(float scale, bool compact)
         {
-            Margin = ScalePadding(new Padding(compact ? 4 : 10, 0, 0, 0), scale);
+            Margin = Padding.Empty;
             whiteChip.ApplyScale(scale, compact);
             redChip.ApplyScale(scale, compact);
             whiteChip.Margin = ScalePadding(new Padding(0, 0, compact ? 3 : 6, 0), scale);
@@ -2812,10 +2836,13 @@ public partial class Form1 : Form
 
         public event EventHandler? SelectionChanged;
 
-        public bool RedSelected { get; private set; }
-        public int SelectedIndex { get => RedSelected ? 1 : 0; set => SelectRed(value == 1); }
+        private readonly ArcaneButton? thirdButton;
 
-        public ServerChoiceBar(string first = "White", string second = "Red")
+
+        private int selectedIndex;
+        public int SelectedIndex { get => selectedIndex; set => Choose(value); }
+
+        public ServerChoiceBar(string first = "White", string second = "Red", string? third = null)
         {
             AutoSize = true;
             AutoSizeMode = AutoSizeMode.GrowAndShrink;
@@ -2838,16 +2865,29 @@ public partial class Form1 : Form
             toolTip.SetToolTip(redButton, second == "Red" ? "Red server · port 9100" : "Unreal client");
             Controls.Add(whiteButton);
             Controls.Add(redButton);
-            SetRedSelected(false);
+            if (third is not null)
+            {
+                thirdButton = CreateServerButton(third, ArcaneButton.ButtonPalette.Bone);
+                toolTip.SetToolTip(thirdButton, "Aetherium Research · June 2002 world, spell research · port 9200");
+                redButton.Margin = new Padding(0, 0, 8, 0);
+                thirdButton.Margin = Padding.Empty;
+                Controls.Add(thirdButton);
+            }
+            SetSelection(0);
         }
 
-        public void SetRedSelected(bool red)
+        public void SetSelection(int index)
         {
-            RedSelected = red;
-            whiteButton.Chosen = !red;
-            redButton.Chosen = red;
+            selectedIndex = index;
+            whiteButton.Chosen = index == 0;
+            redButton.Chosen = index == 1;
             whiteButton.Invalidate();
             redButton.Invalidate();
+            if (thirdButton is not null)
+            {
+                thirdButton.Chosen = index == 2;
+                thirdButton.Invalidate();
+            }
         }
 
         public void ApplyScale(float scale, bool compact)
@@ -2863,6 +2903,15 @@ public partial class Form1 : Form
             redButton.Margin = Padding.Empty;
             whiteButton.Font = font;
             redButton.Font = CreateScaledFont("Georgia", 9.5f, FontStyle.Bold, scale, compact ? 7f : 8.5f);
+            if (thirdButton is not null)
+            {
+                redButton.Margin = ScalePadding(new Padding(0, 0, 8, 0), scale);
+                thirdButton.Margin = Padding.Empty;
+                thirdButton.Height = height;
+                thirdButton.Font = CreateScaledFont("Georgia", 9.5f, FontStyle.Bold, scale, compact ? 7f : 8.5f);
+                thirdButton.Width = Math.Max(width,
+                    TextRenderer.MeasureText(thirdButton.Text, thirdButton.Font).Width + ScaleInt(20, scale));
+            }
         }
 
         private ArcaneButton CreateServerButton(string text, ArcaneButton.ButtonPalette palette)
@@ -2878,18 +2927,18 @@ public partial class Form1 : Form
                     : new Padding(0, 0, 8, 0),
                 Font = new Font("Georgia", 9.5f, FontStyle.Bold, GraphicsUnit.Point),
             };
-            button.Click += (_, _) => SelectRed(palette == ArcaneButton.ButtonPalette.Blood);
+            button.Click += (_, _) => Choose(Controls.IndexOf(button));
             return button;
         }
 
-        private void SelectRed(bool red)
+        private void Choose(int index)
         {
-            if (RedSelected == red)
+            if (selectedIndex == index)
             {
                 return;
             }
 
-            SetRedSelected(red);
+            SetSelection(index);
             SelectionChanged?.Invoke(this, EventArgs.Empty);
         }
     }

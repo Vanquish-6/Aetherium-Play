@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.56 - 2027-01-01
+
+- New server choice: Aetherium Research, an experimental world set in June 2002 Dereth where spells are learned by research on a Create Spell tab. It uses the Classic client and your existing account.
+- The first Play on Aetherium Research asks to download about 162 MB and builds a separate copy of the game for it. Your White and Red install is not changed.
+- World status moved to its own line.
+
 ## 1.0.55 - 2026-12-28
 
 - Classic players with Aeth-Tank enabled can opt in to account add-on updates when clicking Play. Change that choice for each login in Tools > Account add-on updates.

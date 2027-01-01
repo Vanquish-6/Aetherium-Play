@@ -7,6 +7,7 @@ internal static class AetheriumInstallationConfiguration
     public const string DefaultHost = "play.aetherium.ac";
     public const int WhiteServerPort = 9000;
     public const int RedServerPort = 9100;
+    public const int ResearchServerPort = 9200;
     public const int DefaultPort = WhiteServerPort;
     private const string GamePathMarkerFileName = "game.install.path";
 
