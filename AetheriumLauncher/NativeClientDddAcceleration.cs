@@ -221,13 +221,10 @@ internal enum NativeDatDrainState
 /// admin DM client. The patch never modifies client.exe on disk.
 ///
 /// Two CLCache detours drain inbound DAT work faster and hold the patch UI
-/// incomplete until both writers are idle. A third detour replaces
-/// SpellRegion::Update so open buff/debuff duration labels rewrite the
-/// existing m:ss glyphs in place. SpellsInEffectPanel::Global_Loop already
-/// calls Update at most once per second, so skip-if-same-string never fired
-/// and SetText still ran ClearAllText on every icon. Same-length ticks now
-/// poke GT_CHARACTER glyphs and skip SetText, ClearAllText, and vfunc +0x38.
-/// Length changes (9:59 to 10:00) still take the stock SetText path.
+/// incomplete until both writers are idle. Leave the spell panel's native
+/// timer and redraw path intact. DM admin 1.0.68 SpellsInEffectPanel::Global_Loop
+/// (004FF730) calls UpdateDurations (004FF6C0) once a second. SpellRegion::Update
+/// (004B8A60) rebuilds and invalidates the text even for equal-width labels.
 /// Number-panel hitch skips hook the integer writers that already have the
 /// value (TextRegion::SetInt signed and unsigned, StatRegion::SetInt,
 /// InfoBox::SetAvailable, and AllegPanel::SetXPChange). Global
@@ -475,15 +472,6 @@ internal static partial class NativeClientDddAcceleration
         0x51, 0x8B, 0x44, 0x24, 0x08,
     ];
 
-    // Stock SpellRegion::Update _ftol2 pair constants (IEEE doubles).
-    private static readonly byte[] SpellRegionZero = BitConverter.GetBytes(0.0);
-    private static readonly byte[] SpellRegionInv60 = BitConverter.GetBytes(1.0 / 60.0);
-    private static readonly byte[] SpellRegionHundred = BitConverter.GetBytes(100.0);
-    private static readonly byte[] SpellRegionHundredth = BitConverter.GetBytes(0.01);
-    private static readonly byte[] SpellRegionSixty = BitConverter.GetBytes(60.0);
-    private static readonly byte[] SpellRegionFormatPadded = "%d:0%d\0"u8.ToArray();
-    private static readonly byte[] SpellRegionFormatUnpadded = "%d:%d\0"u8.ToArray();
-
     private static readonly byte[] ExpectedDownloadStatusSignature =
     [
         0x8B, 0x41, 0x10, 0x8B, 0x54, 0x24, 0x04, 0x89,
@@ -648,8 +636,6 @@ internal static partial class NativeClientDddAcceleration
         var downloadStatusAddress = Address(profile.PreferredImageBase + profile.DownloadStatusRva);
         var downloadStatusTailAddress = Address(
             profile.PreferredImageBase + profile.DownloadStatusTailRva);
-        var spellRegionAddress = Address(
-            profile.PreferredImageBase + profile.SpellRegion.UpdateRva);
         var setIntSignedAddress = Address(
             profile.PreferredImageBase + profile.XpLabel.SetIntSignedRva);
         var setIntUnsignedAddress = Address(
@@ -671,11 +657,6 @@ internal static partial class NativeClientDddAcceleration
             downloadStatusAddress,
             profile.ExpectedDownloadStatusSignature,
             "CLCache::Get_Download_Status");
-        VerifyRemoteBytes(
-            processHandle,
-            spellRegionAddress,
-            profile.SpellRegion.ExpectedSignature,
-            "SpellRegion::Update");
         VerifyRemoteBytes(
             processHandle,
             setIntSignedAddress,
@@ -739,7 +720,6 @@ internal static partial class NativeClientDddAcceleration
         var committed = false;
         var useTimePatchAttempted = false;
         var downloadStatusPatchAttempted = false;
-        var spellRegionPatchAttempted = false;
         var setIntSignedPatchAttempted = false;
         var setIntUnsignedPatchAttempted = false;
         var statRegionPatchAttempted = false;
@@ -795,21 +775,6 @@ internal static partial class NativeClientDddAcceleration
                 downloadStatusTailAddress,
                 (nuint)downloadStatusPatch.Length,
                 "CLCache::Get_Download_Status drain detour");
-
-            var spellRegionPatch = BuildEntryPatch(
-                spellRegionAddress,
-                Add(remoteCode, SpellRegionWrapperOffset));
-            spellRegionPatchAttempted = true;
-            WriteProtectedExact(
-                processHandle,
-                spellRegionAddress,
-                spellRegionPatch,
-                "SpellRegion::Update detour");
-            FlushExact(
-                processHandle,
-                spellRegionAddress,
-                (nuint)spellRegionPatch.Length,
-                "SpellRegion::Update detour");
 
             var setIntSignedPatch = BuildStolenDetourPatch(
                 setIntSignedAddress,
@@ -915,10 +880,6 @@ internal static partial class NativeClientDddAcceleration
                     downloadStatusPatch,
                     "installed CLCache::Get_Download_Status drain detour"),
                 new(
-                    spellRegionAddress,
-                    spellRegionPatch,
-                    "installed SpellRegion::Update detour"),
-                new(
                     setIntSignedAddress,
                     setIntSignedPatch,
                     "installed TextRegion::SetInt signed detour"),
@@ -947,7 +908,7 @@ internal static partial class NativeClientDddAcceleration
             var installation = new NativeClientDddAccelerationInstallation(
                 $"Accelerated DAT repair enabled ({CapabilityVersion}; {profile.Id}; up to " +
                 $"{MaxMessagesPerFrame} queued records per frame; async writer guard active; " +
-                "SpellRegion duration-text hitch bypass active (in-place m:ss glyphs); number-label hitch bypass active). " +
+                "native spell duration updates; number-label hitch bypass active). " +
                 examineHook.Detail,
                 profile,
                 datDrainState,
@@ -1063,22 +1024,6 @@ internal static partial class NativeClientDddAcceleration
                     setIntSignedAddress,
                     OriginalSetIntPrologue.Length,
                     "TextRegion::SetInt signed rollback",
-                    rollbackErrors);
-            }
-
-            if (spellRegionPatchAttempted)
-            {
-                TryRollback(
-                    processHandle,
-                    spellRegionAddress,
-                    OriginalSpellRegionPrologue,
-                    "SpellRegion::Update detour",
-                    rollbackErrors);
-                TryFlushRollback(
-                    processHandle,
-                    spellRegionAddress,
-                    OriginalSpellRegionPrologue.Length,
-                    "SpellRegion::Update rollback",
                     rollbackErrors);
             }
 
@@ -1269,22 +1214,11 @@ internal static partial class NativeClientDddAcceleration
             originalContinuation);
 
         var trampolineEnd = UseTimeTrampolineOffset + OriginalUseTimePrologue.Length + 5;
-        if (trampolineEnd > SpellRegionWrapperOffset)
+        if (trampolineEnd > SetIntSignedWrapperOffset)
         {
             throw new InvalidOperationException(
-                "The CLCache::UseTime trampoline overlaps the SpellRegion wrapper.");
+                "The CLCache::UseTime trampoline overlaps the signed SetInt wrapper.");
         }
-
-        var spellRegionAddress = Add(remoteCodeAddress, SpellRegionWrapperOffset);
-        var spellRegionWrapper = BuildSpellRegionWrapper(spellRegionAddress, profile);
-        PlaceWrapperAndTrampoline(
-            code,
-            SpellRegionWrapperOffset,
-            SetIntSignedWrapperOffset,
-            SetIntSignedWrapperOffset,
-            spellRegionWrapper,
-            [],
-            "The SpellRegion::Update wrapper overlaps the signed SetInt wrapper.");
 
         var numbers = profile.XpLabel;
         PlaceStolenSlot(
@@ -1420,236 +1354,6 @@ internal static partial class NativeClientDddAcceleration
             throw new InvalidOperationException(
                 $"The {name} trampoline overlaps the next remote-code slot.");
         }
-    }
-
-    private static byte[] BuildSpellRegionWrapper(
-        IntPtr wrapperAddress,
-        NativeClientDddAccelerationProfile profile)
-    {
-        ArgumentNullException.ThrowIfNull(profile);
-        if (!BitConverter.IsLittleEndian)
-        {
-            throw new PlatformNotSupportedException(
-                "The SpellRegion::Update wrapper requires a little-endian host.");
-        }
-        var hook = profile.SpellRegion;
-        var imageBase = profile.PreferredImageBase;
-        var playerModule = Address(imageBase + hook.PlayerModuleRva);
-        var timer = Address(imageBase + hook.TimerCurTimeRva);
-        var spellDuration = Address(imageBase + hook.SpellDurationRva);
-        var ftol2 = Address(imageBase + hook.Ftol2Rva);
-        var setText = Address(imageBase + hook.SetTextRva);
-        var sprintfIat = Address(imageBase + hook.SprintfIatRva);
-
-        var code = new X86CodeBuilder();
-        var absoluteFixups = new List<(int Offset, IntPtr Value)>();
-        var relativeCalls = new List<(int DisplacementOffset, IntPtr Target)>();
-
-        void EmitAbsolute(IntPtr value)
-        {
-            absoluteFixups.Add((code.Position, value));
-            code.Emit(0, 0, 0, 0);
-        }
-
-        void EmitCall(IntPtr target)
-        {
-            code.Emit(0xE8);
-            relativeCalls.Add((code.Position, target));
-            code.Emit(0, 0, 0, 0);
-        }
-
-        code.Emit(0x55);                                      // push ebp
-        code.Emit(0x8B, 0xEC);                                // mov ebp, esp
-        code.Emit(0x83, 0xEC, 0x30);                          // sub esp, 30h
-        code.Emit(0x56);                                      // push esi
-        code.Emit(0x57);                                      // push edi
-        code.Emit(0x8B, 0xF1);                                // mov esi, ecx
-
-        code.Emit(0xB9);                                      // mov ecx, UI::playerModule
-        EmitAbsolute(playerModule);
-        EmitCall(spellDuration);
-        code.Emit(0x85, 0xC0);                                // test eax, eax
-        code.JumpIf(0x84, "done");                           // jz done
-
-        code.Emit(0x83, 0xBE, 0xD4, 0, 0, 0, 0);              // cmp hasDuration, 0
-        code.JumpIf(0x84, "done");                           // jz done
-
-        code.Emit(0xDD, 0x86, 0xC8, 0, 0, 0);                 // fld endTime
-        code.Emit(0xDC, 0x25);                                // fsub Timer::cur_time
-        EmitAbsolute(timer);
-        code.Emit(0xDC, 0x15);                                // fcom qword ptr [zero]
-        var fcomZero = code.Position;
-        code.Emit(0, 0, 0, 0);
-        code.Emit(0xDF, 0xE0);                                // fnstsw ax
-        code.Emit(0xF6, 0xC4, 0x05);                          // test ah, 5
-        code.JumpIf(0x8A, "keep");                           // jp keep
-        code.Emit(0xC7, 0x86, 0xD4, 0, 0, 0, 0, 0, 0, 0);    // hasDuration = 0
-        code.Emit(0xDD, 0xD8);                                // fstp st(0)
-        code.Jump("done");
-
-        code.Mark("keep");
-        code.Emit(0xDC, 0x0D);                                // fmul 1/60
-        var fmulInv60 = code.Position;
-        code.Emit(0, 0, 0, 0);
-        code.Emit(0xDC, 0x0D);                                // fmul 100
-        var fmulHundred = code.Position;
-        code.Emit(0, 0, 0, 0);
-        EmitCall(ftol2);
-        code.Emit(0x99);                                      // cdq
-        code.Emit(0xB9, 0x64, 0, 0, 0);                       // mov ecx, 100
-        code.Emit(0xF7, 0xF9);                                // idiv ecx
-        code.Emit(0x89, 0x55, 0xDC);                          // mov [ebp-24h], edx
-        code.Emit(0xDB, 0x45, 0xDC);                          // fild [ebp-24h]
-        code.Emit(0x8B, 0xF8);                                // mov edi, eax
-        code.Emit(0xDC, 0x0D);                                // fmul 0.01
-        var fmulHundredth = code.Position;
-        code.Emit(0, 0, 0, 0);
-        code.Emit(0xDC, 0x0D);                                // fmul 60
-        var fmulSixty = code.Position;
-        code.Emit(0, 0, 0, 0);
-        EmitCall(ftol2);
-        code.Emit(0x83, 0xF8, 0x0A);                          // cmp eax, 10
-        code.Emit(0x50);                                      // push seconds
-        code.Emit(0x57);                                      // push minutes
-        code.JumpIf(0x8D, "unpadded");                       // jge unpadded
-        code.Emit(0x68);                                      // push "%d:0%d"
-        var pushPadded = code.Position;
-        code.Emit(0, 0, 0, 0);
-        code.Jump("pushbuf");
-
-        code.Mark("unpadded");
-        code.Emit(0x68);                                      // push "%d:%d"
-        var pushUnpadded = code.Position;
-        code.Emit(0, 0, 0, 0);
-
-        code.Mark("pushbuf");
-        code.Emit(0x8D, 0x45, 0xE0);                          // lea eax, [ebp-20h]
-        code.Emit(0x50);                                      // push eax
-        code.Emit(0xFF, 0x15);                                // call dword ptr [sprintf]
-        EmitAbsolute(sprintfIat);
-        code.Emit(0x83, 0xC4, 0x10);                          // add esp, 10h
-
-        // Same glyph walk as the SetInt skip, then poke ASCII in place.
-        // GetText+strcmp was a no-op at the 1Hz Global_Loop rate: m:ss almost
-        // always changed, so SetText still ClearAllText'd every icon.
-        code.Emit(0x8B, 0x8E, 0xC4, 0, 0, 0);                 // mov ecx, duration_txt
-        code.Emit(0x85, 0xC9);                                // test ecx, ecx
-        code.JumpIfShort(0x84, "done");                      // jz done
-        code.Emit(0x83, 0xB9);                                // cmp lineCount, 0
-        code.Emit(BitConverter.GetBytes(TextRegionLineCountOffset));
-        code.Emit(0x00);
-        code.JumpIfShort(0x8E, "need_set");                  // jle need_set
-        code.Emit(0x8B, 0x81);                                // mov eax, [ecx+lineBuff]
-        code.Emit(BitConverter.GetBytes(TextRegionLineBuffOffset));
-        code.Emit(0x85, 0xC0);                                // test eax, eax
-        code.JumpIfShort(0x84, "need_set");                  // jz need_set
-        code.Emit(0x8B, 0x00);                                // mov eax, [eax]
-        code.Emit(0x85, 0xC0);                                // test eax, eax
-        code.JumpIfShort(0x84, "need_set");                  // jz need_set
-        code.Emit(0x8B, 0x78, (byte)GlyphStringHeadOffset);    // mov edi, [eax+4]
-        code.Emit(0x8D, 0x55, 0xE0);                          // lea edx, [ebp-20h]
-
-        code.Mark("patch_loop");
-        code.Emit(0x8A, 0x02);                                // mov al, [edx]
-        code.Emit(0x84, 0xC0);                                // test al, al
-        code.JumpIfShort(0x84, "trail");                     // jz trail
-        code.Emit(0x85, 0xFF);                                // test edi, edi
-        code.JumpIfShort(0x84, "need_set");                  // jz need_set
-        code.Emit(0x83, 0x7F, (byte)GlyphTypeOffset, 0);      // cmp [edi+type], 0
-        code.JumpIfShort(0x85, "need_set");                  // jnz need_set
-        code.Emit(0x88, 0x47, (byte)GlyphCharOffset);         // mov [edi+char], al
-        code.Emit(0x8B, 0x3F);                                // mov edi, [edi]
-        code.Emit(0x42);                                      // inc edx
-        code.JumpShort("patch_loop");
-
-        code.Mark("trail");
-        code.Emit(0x85, 0xFF);                                // test edi, edi
-        code.JumpIfShort(0x84, "done");                      // jz done
-        code.Emit(0x83, 0x7F, (byte)GlyphTypeOffset, 0);      // cmp [edi+type], 0
-        code.JumpIfShort(0x85, "need_set");                  // jnz need_set
-        code.Emit(0x80, 0x7F, (byte)GlyphCharOffset, 0x0A);   // cmp [edi+char], '\n'
-        code.JumpIfShort(0x85, "need_set");                  // jnz need_set
-        code.Emit(0x8B, 0x3F);                                // mov edi, [edi]
-        code.JumpShort("trail");
-
-        code.Mark("need_set");
-        code.Emit(0x6A, 0x00);                                // push 0
-        code.Emit(0x6A, 0x00);                                // push 0
-        code.Emit(0x6A, 0x00);                                // push 0
-        code.Emit(0x8D, 0x45, 0xE0);                          // lea eax, [ebp-20h]
-        code.Emit(0x50);                                      // push eax
-        code.Emit(0x8B, 0x8E, 0xC4, 0, 0, 0);                 // mov ecx, duration_txt
-        EmitCall(setText);
-        code.Emit(0x8B, 0x86, 0xC4, 0, 0, 0);                 // mov eax, duration_txt
-        code.Emit(0x8B, 0x50, 0x0C);                          // mov edx, [eax+0Ch]
-        code.Emit(0x8D, 0x48, 0x0C);                          // lea ecx, [eax+0Ch]
-        code.Emit(0xFF, 0x52, 0x38);                          // call [edx+38h]
-
-        code.Mark("done");
-        code.Emit(0x5F);                                      // pop edi
-        code.Emit(0x5E);                                      // pop esi
-        code.Emit(0x8B, 0xE5);                                // mov esp, ebp
-        code.Emit(0x5D);                                      // pop ebp
-        code.Emit(0xC3);                                      // ret
-
-        var body = code.Build();
-        var constantOffset = (body.Length + 7) & ~7;
-        var data = new byte[
-            constantOffset +
-            SpellRegionZero.Length +
-            SpellRegionInv60.Length +
-            SpellRegionHundred.Length +
-            SpellRegionHundredth.Length +
-            SpellRegionSixty.Length +
-            SpellRegionFormatPadded.Length +
-            SpellRegionFormatUnpadded.Length];
-        body.CopyTo(data, 0);
-
-        var zeroOffset = constantOffset;
-        var inv60Offset = zeroOffset + SpellRegionZero.Length;
-        var hundredOffset = inv60Offset + SpellRegionInv60.Length;
-        var hundredthOffset = hundredOffset + SpellRegionHundred.Length;
-        var sixtyOffset = hundredthOffset + SpellRegionHundredth.Length;
-        var paddedOffset = sixtyOffset + SpellRegionSixty.Length;
-        var unpaddedOffset = paddedOffset + SpellRegionFormatPadded.Length;
-        SpellRegionZero.CopyTo(data, zeroOffset);
-        SpellRegionInv60.CopyTo(data, inv60Offset);
-        SpellRegionHundred.CopyTo(data, hundredOffset);
-        SpellRegionHundredth.CopyTo(data, hundredthOffset);
-        SpellRegionSixty.CopyTo(data, sixtyOffset);
-        SpellRegionFormatPadded.CopyTo(data, paddedOffset);
-        SpellRegionFormatUnpadded.CopyTo(data, unpaddedOffset);
-
-        void PatchAbsolute(int offset, IntPtr value)
-        {
-            BinaryPrimitives.WriteUInt32LittleEndian(
-                data.AsSpan(offset, sizeof(uint)),
-                unchecked((uint)value.ToInt64()));
-        }
-
-        foreach (var (offset, value) in absoluteFixups)
-        {
-            PatchAbsolute(offset, value);
-        }
-
-        PatchAbsolute(fcomZero, Add(wrapperAddress, zeroOffset));
-        PatchAbsolute(fmulInv60, Add(wrapperAddress, inv60Offset));
-        PatchAbsolute(fmulHundred, Add(wrapperAddress, hundredOffset));
-        PatchAbsolute(fmulHundredth, Add(wrapperAddress, hundredthOffset));
-        PatchAbsolute(fmulSixty, Add(wrapperAddress, sixtyOffset));
-        PatchAbsolute(pushPadded, Add(wrapperAddress, paddedOffset));
-        PatchAbsolute(pushUnpadded, Add(wrapperAddress, unpaddedOffset));
-
-        foreach (var (displacementOffset, target) in relativeCalls)
-        {
-            WriteRelativeDisplacement(
-                data,
-                displacementOffset,
-                Add(wrapperAddress, displacementOffset - 1),
-                target);
-        }
-
-        return data;
     }
 
     private static byte[] BuildSetIntWrapper(
@@ -2048,12 +1752,6 @@ internal static partial class NativeClientDddAcceleration
 
     internal static byte[] BuildEntryPatch(IntPtr useTimeAddress, IntPtr wrapperAddress)
     {
-        if (OriginalUseTimePrologue.Length != OriginalSpellRegionPrologue.Length)
-        {
-            throw new InvalidOperationException(
-                "UseTime and SpellRegion prologues must stay the same JMP+NOP width.");
-        }
-
         var patch = new byte[OriginalUseTimePrologue.Length];
         patch[0] = 0xE9;
         WriteRelativeDisplacement(patch, 1, useTimeAddress, wrapperAddress);
@@ -2138,14 +1836,6 @@ internal static partial class NativeClientDddAcceleration
 
     internal static byte[] OriginalSpellRegionPrologueForTest() =>
         (byte[])OriginalSpellRegionPrologue.Clone();
-
-    internal static byte[] SpellRegionWrapperForTest(IntPtr remoteCodeAddress) =>
-        BuildSpellRegionWrapper(
-            Add(remoteCodeAddress, SpellRegionWrapperOffset),
-            PublicProfile);
-
-    internal static int SpellRegionWrapperLengthForTest(IntPtr remoteCodeAddress) =>
-        SpellRegionWrapperForTest(remoteCodeAddress).Length;
 
     internal static byte[] OriginalSetIntPrologueForTest() =>
         (byte[])OriginalSetIntPrologue.Clone();

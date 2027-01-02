@@ -1278,137 +1278,15 @@ Equal(
     adminProfile.SpellRegion.UpdateSize,
     "admin SpellRegion size");
 
-var spellWrapper = NativeClientDddAcceleration.SpellRegionWrapperForTest(remoteBase);
-var spellWrapperLength =
-    NativeClientDddAcceleration.SpellRegionWrapperLengthForTest(remoteBase);
-Equal(spellWrapperLength, spellWrapper.Length, "SpellRegion wrapper length accessor");
-True(
-    NativeClientDddAcceleration.SpellRegionWrapperOffset + spellWrapperLength <=
-    NativeClientDddAcceleration.SetIntSignedWrapperOffset,
-    "SpellRegion wrapper/SetInt containment");
-BytesEqual(
-    spellWrapper,
-    remoteCode[
-        NativeClientDddAcceleration.SpellRegionWrapperOffset..
-        (NativeClientDddAcceleration.SpellRegionWrapperOffset + spellWrapperLength)],
-    "SpellRegion wrapper placement");
-spellWrapper[0] = 0;
-Equal((byte)0x55,
-    NativeClientDddAcceleration.SpellRegionWrapperForTest(remoteBase)[0],
-    "SpellRegion wrapper clone");
-
-var spellWrapperAddress =
-    IntPtr.Add(remoteBase, NativeClientDddAcceleration.SpellRegionWrapperOffset);
-var placedSpellWrapper = remoteCode[
-    NativeClientDddAcceleration.SpellRegionWrapperOffset..
-    (NativeClientDddAcceleration.SpellRegionWrapperOffset + spellWrapperLength)];
-var spellDurationAddress = new IntPtr(unchecked((int)(
-    NativeClientDddAcceleration.PreferredImageBase +
-    NativeClientDddAcceleration.SpellDurationRva)));
-var spellFtol2Address = new IntPtr(unchecked((int)(
-    NativeClientDddAcceleration.PreferredImageBase +
-    NativeClientDddAcceleration.Ftol2Rva)));
-var spellGetTextAddress = new IntPtr(unchecked((int)(
-    NativeClientDddAcceleration.PreferredImageBase +
-    NativeClientDddAcceleration.TextRegionGetTextRva)));
-var spellSetTextAddress = new IntPtr(unchecked((int)(
-    NativeClientDddAcceleration.PreferredImageBase +
-    NativeClientDddAcceleration.TextRegionSetTextRva)));
-var spellKnownRelCalls = new HashSet<IntPtr>
+void AssertNativeSpellTimers(byte[] code)
 {
-    spellDurationAddress,
-    spellFtol2Address,
-    spellGetTextAddress,
-    spellSetTextAddress,
-};
-var spellRelCalls = new List<IntPtr>();
-var spellAbsCalls = new List<IntPtr>();
-for (var i = 0; i + 5 < placedSpellWrapper.Length; i++)
-{
-    if (placedSpellWrapper[i] == 0xE8)
-    {
-        var target = NativeClientDddAcceleration.DecodeRelativeTarget(
-            placedSpellWrapper,
-            i,
-            spellWrapperAddress);
-        if (spellKnownRelCalls.Contains(target))
-        {
-            spellRelCalls.Add(target);
-            i += 4;
-        }
-
-        continue;
-    }
-
-    if (placedSpellWrapper[i] == 0xFF && placedSpellWrapper[i + 1] == 0x15)
-    {
-        spellAbsCalls.Add(new IntPtr(unchecked((int)BinaryPrimitives.ReadUInt32LittleEndian(
-            placedSpellWrapper.AsSpan(i + 2, sizeof(int))))));
-        i += 5;
-    }
+    True(code[NativeClientDddAcceleration.SpellRegionWrapperOffset..
+        NativeClientDddAcceleration.SetIntSignedWrapperOffset].All(value => value == 0xCC),
+        "native spell timers leave the old duration wrapper slot empty");
 }
 
-Equal(4, spellRelCalls.Count, "SpellRegion wrapper relative-call count");
-True(
-    spellRelCalls.Contains(spellDurationAddress),
-    "SpellRegion wrapper calls SpellDuration");
-True(
-    spellRelCalls.Contains(spellFtol2Address),
-    "SpellRegion wrapper calls _ftol2");
-Equal(
-    2,
-    spellRelCalls.Count(target => target == spellFtol2Address),
-    "SpellRegion wrapper _ftol2 pair");
-True(
-    !spellRelCalls.Contains(spellGetTextAddress),
-    "SpellRegion wrapper does not call GetText");
-True(
-    spellRelCalls.Contains(spellSetTextAddress),
-    "SpellRegion wrapper calls SetText");
-True(
-    placedSpellWrapper.AsSpan().IndexOf(new byte[] { 0x83, 0xB9, 0x0C, 0x01, 0x00, 0x00, 0x00 }) >= 0,
-    "SpellRegion wrapper compares duration lineCount");
-True(
-    placedSpellWrapper.AsSpan().IndexOf(new byte[] { 0x88, 0x47, 0x08 }) >= 0,
-    "SpellRegion wrapper pokes duration glyph characters");
-Equal(1, spellAbsCalls.Count, "SpellRegion wrapper sprintf IAT count");
-Equal(
-    new IntPtr(unchecked((int)(
-        NativeClientDddAcceleration.PreferredImageBase +
-        NativeClientDddAcceleration.SprintfIatRva))),
-    spellAbsCalls[0],
-    "SpellRegion wrapper sprintf IAT");
-
-var adminSpellWrapper = NativeClientDddAcceleration.BuildRemoteCode(remoteBase, adminProfile);
-var adminPlacedSpell = adminSpellWrapper[
-    NativeClientDddAcceleration.SpellRegionWrapperOffset..
-    (NativeClientDddAcceleration.SpellRegionWrapperOffset + spellWrapperLength)];
-var adminSpellRelCalls = new List<IntPtr>();
-for (var i = 0; i + 5 < adminPlacedSpell.Length; i++)
-{
-    if (adminPlacedSpell[i] == 0xE8)
-    {
-        adminSpellRelCalls.Add(
-            NativeClientDddAcceleration.DecodeRelativeTarget(
-                adminPlacedSpell,
-                i,
-                spellWrapperAddress));
-        i += 4;
-    }
-}
-
-True(
-    !adminSpellRelCalls.Contains(new IntPtr(unchecked((int)(
-        adminProfile.PreferredImageBase + adminProfile.SpellRegion.GetTextRva)))),
-    "admin SpellRegion wrapper does not call GetText");
-True(
-    adminSpellRelCalls.Contains(new IntPtr(unchecked((int)(
-        adminProfile.PreferredImageBase + adminProfile.SpellRegion.SetTextRva)))),
-    "admin SpellRegion wrapper calls SetText");
-True(
-    !spellRelCalls.Contains(new IntPtr(unchecked((int)(
-        adminProfile.PreferredImageBase + adminProfile.SpellRegion.GetTextRva)))),
-    "public SpellRegion wrapper does not use admin GetText");
+AssertNativeSpellTimers(remoteCode);
+AssertNativeSpellTimers(NativeClientDddAcceleration.BuildRemoteCode(remoteBase, adminProfile));
 
 var trampolineEnd = trampoline + 6 + 5;
 True(trampolineEnd <= NativeClientDddAcceleration.SpellRegionWrapperOffset,
@@ -1418,10 +1296,6 @@ True(
         NativeClientDddAcceleration.DownloadStatusDrainWrapperForTest(datDrainStateAddress).Length <=
     NativeClientDddAcceleration.RemoteCodeSize,
     "status-wrapper remote-block containment");
-True(
-    NativeClientDddAcceleration.SpellRegionWrapperOffset + spellWrapperLength <=
-    NativeClientDddAcceleration.SetIntSignedWrapperOffset,
-    "SpellRegion wrapper/SetInt non-overlap");
 True(remoteCode[wrapperLength..trampoline].All(value => value == 0xCC),
     "wrapper/trampoline padding");
 True(remoteCode[trampolineEnd..NativeClientDddAcceleration.SpellRegionWrapperOffset]
@@ -1432,12 +1306,6 @@ var statusEnd = NativeClientDddAcceleration.DownloadStatusWrapperOffset +
 True(remoteCode[statusEnd..NativeClientDddAcceleration.RemoteCodeSize]
         .All(value => value == 0xCC),
     "status-wrapper tail padding");
-True(remoteCode[
-        (NativeClientDddAcceleration.SpellRegionWrapperOffset + spellWrapperLength)..
-        NativeClientDddAcceleration.SetIntSignedWrapperOffset]
-        .All(value => value == 0xCC),
-    "SpellRegion/SetInt padding");
-
 var useTimeAddress = new IntPtr(unchecked((int)(
     NativeClientDddAcceleration.PreferredImageBase + NativeClientDddAcceleration.UseTimeRva)));
 var entryPatch = NativeClientDddAcceleration.BuildEntryPatch(useTimeAddress, remoteBase);
@@ -1464,22 +1332,6 @@ Equal(statusWrapperAddress,
         0,
         downloadStatusTailAddress),
     "download-status tail-detour target");
-
-var spellRegionAddress = new IntPtr(unchecked((int)(
-    NativeClientDddAcceleration.PreferredImageBase +
-    NativeClientDddAcceleration.SpellRegionUpdateRva)));
-var spellRegionPatch = NativeClientDddAcceleration.BuildEntryPatch(
-    spellRegionAddress,
-    spellWrapperAddress);
-Equal(6, spellRegionPatch.Length, "SpellRegion entry detour length");
-Equal((byte)0xE9, spellRegionPatch[0], "SpellRegion entry JMP");
-Equal((byte)0x90, spellRegionPatch[5], "SpellRegion entry NOP");
-Equal(spellWrapperAddress,
-    NativeClientDddAcceleration.DecodeRelativeTarget(
-        spellRegionPatch,
-        0,
-        spellRegionAddress),
-    "SpellRegion entry-detour target");
 
 // Check the largest normal x86 user-mode allocation neighborhood too; every
 // absolute rel32 edge must still decode to the intended target.
@@ -1513,41 +1365,7 @@ Equal(highStatusWrapper,
         0,
         downloadStatusTailAddress),
     "high-address download-status detour");
-var highSpellWrapper =
-    IntPtr.Add(highRemoteBase, NativeClientDddAcceleration.SpellRegionWrapperOffset);
-var highSpellPatch = NativeClientDddAcceleration.BuildEntryPatch(
-    spellRegionAddress,
-    highSpellWrapper);
-Equal(highSpellWrapper,
-    NativeClientDddAcceleration.DecodeRelativeTarget(
-        highSpellPatch,
-        0,
-        spellRegionAddress),
-    "high-address SpellRegion detour");
-var highSpellPlaced = highRemoteCode[
-    NativeClientDddAcceleration.SpellRegionWrapperOffset..
-    (NativeClientDddAcceleration.SpellRegionWrapperOffset + spellWrapperLength)];
-True(
-    Enumerable.Range(0, highSpellPlaced.Length - 4).Any(index =>
-    {
-        if (highSpellPlaced[index] != 0xE8)
-        {
-            return false;
-        }
-
-        try
-        {
-            return NativeClientDddAcceleration.DecodeRelativeTarget(
-                highSpellPlaced,
-                index,
-                highSpellWrapper) == spellSetTextAddress;
-        }
-        catch (OverflowException)
-        {
-            return false;
-        }
-    }),
-    "high-address SpellRegion SetText call");
+AssertNativeSpellTimers(highRemoteCode);
 
 var setIntSignedSignature = NativeClientDddAcceleration.SetIntSignedSignatureForTest();
 Equal(32, setIntSignedSignature.Length, "signed SetInt signature length");
@@ -2402,7 +2220,7 @@ True(
 
 Console.WriteLine(
     "PASS: A10 public/admin profiles, UI install override, known memory-editor identity matching, " +
-    "exact client signatures, SpellRegion in-place duration-glyph hitch bypass, " +
+    "exact client signatures, native spell duration updates, " +
     "rollback bytes, bounded high-water wrapper, worker-drain completion wrapper, " +
     "private DAT workspaces, shared-seed serialization, layouts, branches, and detours verified.");
 
@@ -2515,7 +2333,9 @@ if (args is [var integrationMode, var clientPath] &&
             "runtime patch detail writer guard");
         True(detail.Contains("number-label hitch bypass active", StringComparison.Ordinal),
             "runtime patch detail number-label hitch bypass");
-        Equal(12, installation.Regions.Count, "monitored runtime patch region count");
+        True(detail.Contains("native spell duration updates", StringComparison.Ordinal),
+            "runtime patch detail confirms native spell duration updates");
+        Equal(11, installation.Regions.Count, "monitored runtime patch region count");
         True(
             installation.Detail.Contains("Dachshund", StringComparison.Ordinal),
             "runtime patch detail names creature type 102");
